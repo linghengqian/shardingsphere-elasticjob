@@ -22,13 +22,13 @@ name: Java CI with Maven
 
 on:
   push:
-    branches: [ master ]
+    branches: [ master, 'ci/**' ]
   pull_request:
     branches: [ master ]
+  workflow_dispatch:
 
 jobs:
   build:
-    if: github.repository == 'apache/shardingsphere-elasticjob'
     strategy:
       matrix:
         java: [ 17, 21, 25 ]
@@ -63,7 +63,6 @@ jobs:
         run: ./mvnw clean package -B -f examples/pom.xml -T1C
 
   build-jdk17-test-with-jdk8:
-    if: github.repository == 'apache/shardingsphere-elasticjob'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +83,6 @@ jobs:
         run: JAVA_HOME=$JAVA_HOME_8_X64 ./mvnw --batch-mode --no-transfer-progress surefire:test -fae -T1C
 
   build-spring-boot-lines:
-    if: github.repository == 'apache/shardingsphere-elasticjob'
     strategy:
       matrix:
         spring-boot: [ 3, 4 ]
