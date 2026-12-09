@@ -22,13 +22,13 @@ name: Java CI with Maven
 
 on:
   push:
-    branches: [ master ]
+    branches: [ master, 'ci/**' ]
   pull_request:
     branches: [ master ]
+  workflow_dispatch:
 
 jobs:
   build:
-    if: github.repository == 'apache/shardingsphere-elasticjob'
     strategy:
       matrix:
         java: [ 17, 21, 25 ]
@@ -65,7 +65,6 @@ jobs:
         run: ./mvnw clean package -B -f examples/pom.xml -T1C
 
   build-jdk17-test-with-jdk8:
-    if: github.repository == 'apache/shardingsphere-elasticjob'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -91,7 +90,6 @@ jobs:
   # Spring Boot 2.7 needs SLF4J 1.7, so line 2 compiles every module against SLF4J 1.7 too.
   # The build job runs the artifacts compiled against SLF4J 2 on Spring Boot 2.7: the tests of the Spring Boot Starter use SLF4J 1.7 and Logback 1.2 there.
   build-spring-boot-lines:
-    if: github.repository == 'apache/shardingsphere-elasticjob'
     strategy:
       matrix:
         spring-boot: [ 2, 3, 4 ]
