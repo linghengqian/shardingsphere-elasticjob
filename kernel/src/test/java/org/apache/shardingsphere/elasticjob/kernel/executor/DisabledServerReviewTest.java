@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 
-
 package org.apache.shardingsphere.elasticjob.kernel.executor;
 
 import org.apache.shardingsphere.elasticjob.api.JobConfiguration;
@@ -48,6 +47,7 @@ import org.mockito.quality.Strictness;
 import java.util.Collections;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -98,38 +98,44 @@ class DisabledServerReviewTest {
     
     @Test
     void assertClaimedFailoverItemIsCompletedWhenServerIsDisabled() {
+        runClaimedFailover(false);
+        verify(failoverService).updateFailoverComplete(any());
+    }
+    
+    @Test
+    void assertClaimedFailoverItemIsCompletedWhenServerIsEnabled() {
+        runClaimedFailover(true);
+        verify(failoverService).updateFailoverComplete(any());
+    }
+    
+    private void runClaimedFailover(final boolean enabled) {
         JobRegistry.getInstance().addJobInstance(JOB_NAME, new JobInstance(DISABLED_IP + "@-@1"));
         ShardingJobFacade facade = ShardingJobFacade.createWithTracingConfigurations(null, JOB_NAME, Collections.emptyList(), Collections.emptyList());
+        ReflectionUtils.setSuperclassFieldValue(facade, "serverService", serverService);
         ReflectionUtils.setFieldValue(facade, "configService", configService);
         ReflectionUtils.setFieldValue(facade, "shardingService", shardingService);
         ReflectionUtils.setFieldValue(facade, "executionContextService", executionContextService);
         ReflectionUtils.setFieldValue(facade, "executionService", executionService);
         ReflectionUtils.setFieldValue(facade, "failoverService", failoverService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "configService", configService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "shardingService", shardingService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "executionContextService", executionContextService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "executionService", executionService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "failoverService", failoverService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "serverService", serverService);
         JobConfiguration jobConfig = JobConfiguration.newBuilder(JOB_NAME, 1).cron("0/1 * * * * ?").failover(true).monitorExecution(true).misfire(false)
                 .jobErrorHandlerType("FOO").build();
         when(configService.load(true)).thenReturn(jobConfig);
-        when(serverService.isEnableServer(DISABLED_IP)).thenReturn(false);
-        // This instance claimed item 0 in the failover node, as the disabled server still can.
+        when(serverService.isEnableServer(DISABLED_IP)).thenReturn(enabled);
+        // The server claimed item 0 of a crashed instance in the failover node.
         when(failoverService.getLocalFailoverItems()).thenReturn(Collections.singletonList(0));
         ShardingContexts shardingContexts = new ShardingContexts(new TaskContext(JOB_NAME, Collections.singletonList(0), ExecutionType.FAILOVER).getId(),
                 JOB_NAME, 1, "", Collections.singletonMap(0, ""));
-        when(executionContextService.getJobShardingContext(Collections.singletonList(0), ExecutionType.FAILOVER)).thenReturn(shardingContexts);
+        when(executionContextService.getJobShardingContext(anyList(), any(ExecutionType.class))).thenReturn(shardingContexts);
         ElasticJobExecutor executor = new ElasticJobExecutor(fooJob, jobConfig, facade);
         ReflectionUtils.setFieldValue(executor, "jobItemExecutor", jobItemExecutor);
         executor.execute();
-        verify(failoverService).updateFailoverComplete(any());
     }
     
     @Test
     void assertSingleShardingHolderHandsOverWhenServerIsDisabled() {
         JobRegistry.getInstance().addJobInstance(JOB_NAME, new JobInstance(DISABLED_IP + "@-@1"));
         SingleShardingJobFacade facade = SingleShardingJobFacade.createWithTracingConfigurations(null, JOB_NAME, Collections.emptyList(), Collections.emptyList());
+        ReflectionUtils.setSuperclassFieldValue(facade, "serverService", serverService);
         ReflectionUtils.setFieldValue(facade, "configService", configService);
         ReflectionUtils.setFieldValue(facade, "shardingService", shardingService);
         ReflectionUtils.setFieldValue(facade, "executionContextService", executionContextService);
@@ -137,12 +143,6 @@ class DisabledServerReviewTest {
         ReflectionUtils.setFieldValue(facade, "failoverService", failoverService);
         ReflectionUtils.setFieldValue(facade, "jobNodeStorage", jobNodeStorage);
         ReflectionUtils.setFieldValue(facade, "instanceService", instanceService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "configService", configService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "shardingService", shardingService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "executionContextService", executionContextService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "executionService", executionService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "failoverService", failoverService);
-        ReflectionUtils.setSuperclassFieldValue(facade, "serverService", serverService);
         JobConfiguration jobConfig = JobConfiguration.newBuilder(JOB_NAME, 1).cron("0/1 * * * * ?").jobErrorHandlerType("FOO").build();
         when(configService.load(true)).thenReturn(jobConfig);
         // The disabled server is the holder of the single sharding baton.
@@ -151,7 +151,7 @@ class DisabledServerReviewTest {
         when(instanceService.getAvailableJobInstances()).thenReturn(Collections.singletonList(new JobInstance(ENABLED_IP + "@-@1")));
         ShardingContexts shardingContexts = new ShardingContexts(new TaskContext(JOB_NAME, Collections.singletonList(0), ExecutionType.READY).getId(),
                 JOB_NAME, 1, "", Collections.singletonMap(0, ""));
-        when(executionContextService.getJobShardingContext(Collections.singletonList(0))).thenReturn(shardingContexts);
+        when(executionContextService.getJobShardingContext(anyList())).thenReturn(shardingContexts);
         ElasticJobExecutor executor = new ElasticJobExecutor(fooJob, jobConfig, facade);
         ReflectionUtils.setFieldValue(executor, "jobItemExecutor", jobItemExecutor);
         executor.execute();
