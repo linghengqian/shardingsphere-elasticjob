@@ -108,15 +108,26 @@ class DisabledServerReviewTest {
         verify(failoverService).updateFailoverComplete(any());
     }
     
-    private void runClaimedFailover(final boolean enabled) {
-        JobRegistry.getInstance().addJobInstance(JOB_NAME, new JobInstance(DISABLED_IP + "@-@1"));
-        ShardingJobFacade facade = ShardingJobFacade.createWithTracingConfigurations(null, JOB_NAME, Collections.emptyList(), Collections.emptyList());
+    private void wireCommonFields(final Object facade) {
+        // AbstractJobFacade keeps its own copies, which the executor reaches through loadJobConfiguration() and the facade methods.
+        ReflectionUtils.setSuperclassFieldValue(facade, "configService", configService);
+        ReflectionUtils.setSuperclassFieldValue(facade, "shardingService", shardingService);
+        ReflectionUtils.setSuperclassFieldValue(facade, "executionContextService", executionContextService);
+        ReflectionUtils.setSuperclassFieldValue(facade, "executionService", executionService);
+        ReflectionUtils.setSuperclassFieldValue(facade, "failoverService", failoverService);
+        ReflectionUtils.setSuperclassFieldValue(facade, "jobNodeStorage", jobNodeStorage);
         ReflectionUtils.setSuperclassFieldValue(facade, "serverService", serverService);
         ReflectionUtils.setFieldValue(facade, "configService", configService);
         ReflectionUtils.setFieldValue(facade, "shardingService", shardingService);
         ReflectionUtils.setFieldValue(facade, "executionContextService", executionContextService);
         ReflectionUtils.setFieldValue(facade, "executionService", executionService);
         ReflectionUtils.setFieldValue(facade, "failoverService", failoverService);
+    }
+    
+    private void runClaimedFailover(final boolean enabled) {
+        JobRegistry.getInstance().addJobInstance(JOB_NAME, new JobInstance(DISABLED_IP + "@-@1"));
+        ShardingJobFacade facade = ShardingJobFacade.createWithTracingConfigurations(null, JOB_NAME, Collections.emptyList(), Collections.emptyList());
+        wireCommonFields(facade);
         JobConfiguration jobConfig = JobConfiguration.newBuilder(JOB_NAME, 1).cron("0/1 * * * * ?").failover(true).monitorExecution(true).misfire(false)
                 .jobErrorHandlerType("FOO").build();
         when(configService.load(true)).thenReturn(jobConfig);
@@ -135,12 +146,7 @@ class DisabledServerReviewTest {
     void assertSingleShardingHolderHandsOverWhenServerIsDisabled() {
         JobRegistry.getInstance().addJobInstance(JOB_NAME, new JobInstance(DISABLED_IP + "@-@1"));
         SingleShardingJobFacade facade = SingleShardingJobFacade.createWithTracingConfigurations(null, JOB_NAME, Collections.emptyList(), Collections.emptyList());
-        ReflectionUtils.setSuperclassFieldValue(facade, "serverService", serverService);
-        ReflectionUtils.setFieldValue(facade, "configService", configService);
-        ReflectionUtils.setFieldValue(facade, "shardingService", shardingService);
-        ReflectionUtils.setFieldValue(facade, "executionContextService", executionContextService);
-        ReflectionUtils.setFieldValue(facade, "executionService", executionService);
-        ReflectionUtils.setFieldValue(facade, "failoverService", failoverService);
+        wireCommonFields(facade);
         ReflectionUtils.setFieldValue(facade, "jobNodeStorage", jobNodeStorage);
         ReflectionUtils.setFieldValue(facade, "instanceService", instanceService);
         JobConfiguration jobConfig = JobConfiguration.newBuilder(JOB_NAME, 1).cron("0/1 * * * * ?").jobErrorHandlerType("FOO").build();
