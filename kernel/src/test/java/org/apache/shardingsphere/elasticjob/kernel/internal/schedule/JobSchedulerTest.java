@@ -100,7 +100,8 @@ class JobSchedulerTest {
         }).when(regCenter).removeDataListeners("/repro_job");
         try {
             oldScheduler.shutdown();
-            assertNotNull(SchedulerRepository.getInstance().lookup("repro_job"), "The new scheduler of repro_job was shut down. " + String.join("\n", diag));
+            String trace = String.join("\n", diag);
+            assertNotNull(SchedulerRepository.getInstance().lookup("repro_job"), "The new scheduler of repro_job was shut down. " + trace);
             assertThat(JobRegistry.getInstance().getJobScheduleController("repro_job"), is(newScheduler.get().getJobScheduleController()));
             assertNotNull(JobRegistry.getInstance().getJobInstance("repro_job"));
         } finally {
