@@ -92,7 +92,8 @@ class JobSchedulerTest {
                 q.getListenerManager().addSchedulerListener(new org.quartz.listeners.SchedulerListenerSupport() {
                     @Override
                     public void schedulerShutdown() {
-                        diag.add("new scheduler shutdown on " + Thread.currentThread().getName() + ": " + java.util.Arrays.toString(java.util.Arrays.copyOf(Thread.currentThread().getStackTrace(), 25)));
+                        StackTraceElement[] frames = Thread.currentThread().getStackTrace();
+                        diag.add("new scheduler shutdown on " + Thread.currentThread().getName() + ": " + java.util.Arrays.toString(java.util.Arrays.copyOf(frames, Math.min(25, frames.length))));
                     }
                 });
             }
