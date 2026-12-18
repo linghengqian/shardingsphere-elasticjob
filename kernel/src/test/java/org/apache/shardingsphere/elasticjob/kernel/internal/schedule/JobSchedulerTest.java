@@ -76,21 +76,31 @@ class JobSchedulerTest {
         assertThrows(IllegalArgumentException.class, () -> new JobScheduler(regCenter, fooJob, jobConfig));
     }
     
-    @Test
-    void assertNewSchedulerCreatedWhileOldOneShutsDownKeepsRunning() {
+    @org.junit.jupiter.api.RepeatedTest(40)
+    void assertNewSchedulerCreatedWhileOldOneShutsDownKeepsRunning() throws Exception {
         stubJobConfiguration("repro_job");
         JobScheduler oldScheduler = new JobScheduler(regCenter, fooJob, createJobConfiguration("repro_job"));
         AtomicReference<JobScheduler> newScheduler = new AtomicReference<>();
-        // While the old scheduler tears down, a new scheduler of the same job is created.
+        java.util.List<String> diag = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         doAnswer(invocation -> {
+            diag.add("removeDataListeners on " + Thread.currentThread().getName() + ": " + java.util.Arrays.toString(java.util.Arrays.copyOf(Thread.currentThread().getStackTrace(), 14)));
             if (null == newScheduler.get()) {
                 newScheduler.set(new JobScheduler(regCenter, fooJob, createJobConfiguration("repro_job")));
+                java.lang.reflect.Field field = JobScheduleController.class.getDeclaredField("scheduler");
+                field.setAccessible(true);
+                org.quartz.Scheduler q = (org.quartz.Scheduler) field.get(newScheduler.get().getJobScheduleController());
+                q.getListenerManager().addSchedulerListener(new org.quartz.listeners.SchedulerListenerSupport() {
+                    @Override
+                    public void schedulerShutdown() {
+                        diag.add("new scheduler shutdown on " + Thread.currentThread().getName() + ": " + java.util.Arrays.toString(java.util.Arrays.copyOf(Thread.currentThread().getStackTrace(), 25)));
+                    }
+                });
             }
             return null;
         }).when(regCenter).removeDataListeners("/repro_job");
         try {
             oldScheduler.shutdown();
-            assertNotNull(SchedulerRepository.getInstance().lookup("repro_job"), "The new scheduler of repro_job was shut down.");
+            assertNotNull(SchedulerRepository.getInstance().lookup("repro_job"), "The new scheduler of repro_job was shut down. " + String.join("\n", diag));
             assertThat(JobRegistry.getInstance().getJobScheduleController("repro_job"), is(newScheduler.get().getJobScheduleController()));
             assertNotNull(JobRegistry.getInstance().getJobInstance("repro_job"));
         } finally {
