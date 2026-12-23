@@ -194,3 +194,68 @@ jobs:
           name: consistency-out
           path: ci-audit-out
           retention-days: 14
+
+  isolated-stock:
+    # every test class of the stock native tests alone in its own native image, like an application which does not run the other tests before
+    if: startsWith(github.ref_name, 'ci/audit-native-s')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        test:
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.etcd.EtcdJavaTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.etcd.EtcdOperationJavaTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.memory.MemoryJavaTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.memory.MemoryOperationJavaTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.nacos.NacosJavaTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.operation.JavaTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.AnnotationJavaTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.AnnotationSpringBootTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.JavaTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringBootDTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringBootEtcdRegistryCenterTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringBootJobListenerBeanTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringBootMemoryRegistryCenterTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringBootNacosRegistryCenterTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceCustomJobTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceEtcdRegistryCenterTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceHttpJobTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceJobListenerBeanTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceJobScannerTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceJobTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceMemoryRegistryCenterTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceNacosRegistryCenterTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceSnapshotTest'
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceZookeeperRegistryCenterTest'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up GraalVM CE 25.0.2
+        uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276  # v1.6.6
+        with:
+          java-version: '25.0.2'
+          distribution: 'graalvm-community'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Warm the Maven wrapper
+        run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
+      - name: Native test of one class
+        shell: bash
+        run: |
+          set +e
+          mkdir -p ci-audit-out
+          echo "selected test: ${{ matrix.test }}" | tee ci-audit-out/selected.txt
+          start=$(date +%s)
+          ./mvnw -PnativeTestInElasticJob -pl test/native -am -T1C -B -e -Dmaven.wagon.http.retryHandler.count=5 -Dtest='${{ matrix.test }}' -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false clean test 2>&1 | tee ci-audit-out/native.log
+          rc=${PIPESTATUS[0]}
+          echo "exit=$rc seconds=$(( $(date +%s) - start ))" | tee -a ci-audit-out/timing.txt
+          exit $rc
+      - name: Collect
+        if: always()
+        run: bash ci-audit/native/collect.sh ci-audit-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-stock-out-${{ strategy.job-index }}
+          path: ci-audit-out
+          retention-days: 14
