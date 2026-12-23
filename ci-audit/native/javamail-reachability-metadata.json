@@ -1,5 +1,10 @@
 {
   "reflection": [
+    {"type": "javax.activation.MailcapCommandMap"},
+    {"type": "javax.activation.MimetypesFileTypeMap"},
+    {"type": "javax.activation.CommandMap"},
+    {"type": "javax.activation.FileTypeMap"},
+    {"type": "javax.activation.SecuritySupport"},
     {"condition": {"typeReached": "javax.activation.MailcapCommandMap"}, "type": "com.sun.mail.handlers.image_gif", "allDeclaredConstructors": true},
     {"condition": {"typeReached": "javax.activation.MailcapCommandMap"}, "type": "com.sun.mail.handlers.image_jpeg", "allDeclaredConstructors": true},
     {"condition": {"typeReached": "javax.activation.MailcapCommandMap"}, "type": "com.sun.mail.handlers.message_rfc822", "allDeclaredConstructors": true},

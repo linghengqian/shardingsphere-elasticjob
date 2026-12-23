@@ -3,7 +3,16 @@ name: audit-native
 on:
   push:
     branches: [ 'ci/audit-native**' ]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      variants:
+        description: 'email-patch job: JSON array of the variants, control and patched'
+        required: false
+        default: '["patched"]'
+      metadata:
+        description: 'email-patch job: JSON text of the metadata file of the patched variant, empty for ci-audit/native/javamail-reachability-metadata.json'
+        required: false
+        default: ''
 
 jobs:
   stock:
@@ -270,7 +279,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        variant: [ 'control', 'patched' ]
+        variant: ${{ fromJSON(github.event.inputs.variants || '["patched"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up GraalVM CE 25.0.2
@@ -284,10 +293,14 @@ jobs:
         run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
       - name: Put the metadata of javax.mail in place
         if: matrix.variant == 'patched'
+        env:
+          EXTRA_METADATA: ${{ github.event.inputs.metadata }}
         run: |
           dir=test/native/src/test/resources/META-INF/native-image/org.apache.shardingsphere.elasticjob/audit-javamail
-          mkdir -p "$dir"
-          cp ci-audit/native/javamail-reachability-metadata.json "$dir/reachability-metadata.json"
+          mkdir -p "$dir" ci-audit-out
+          if [ -n "$EXTRA_METADATA" ]; then printf '%s' "$EXTRA_METADATA" > "$dir/reachability-metadata.json"; else cp ci-audit/native/javamail-reachability-metadata.json "$dir/reachability-metadata.json"; fi
+          python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$dir/reachability-metadata.json"
+          cp "$dir/reachability-metadata.json" ci-audit-out/applied-metadata.json
       - name: Native test of the EMAIL error handler
         shell: bash
         run: |
