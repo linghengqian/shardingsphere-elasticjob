@@ -36,6 +36,9 @@ public final class AuditSpiJobShardingStrategy implements JobShardingStrategy {
     @Override
     public Map<JobInstance, List<Integer>> sharding(final List<JobInstance> jobInstances, final String jobName, final int shardingTotalCount) {
         ExecutionRecorder.addEvent(jobName, "strategy:" + shardingTotalCount);
+        for (JobInstance each : jobInstances) {
+            ExecutionRecorder.addEvent(jobName, "instance:" + each.getLabels() + "|" + each.getServerIp());
+        }
         Map<JobInstance, List<Integer>> result = new LinkedHashMap<>();
         for (JobInstance each : jobInstances) {
             result.put(each, new ArrayList<>());

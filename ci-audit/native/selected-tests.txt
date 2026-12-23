@@ -9,3 +9,7 @@ NonAsciiParametersTest
 NewSchedulingFeaturesTest
 HttpJobMethodTest
 InstanceIdentityTest
+BuiltInSpiTypesTest
+MicrometerJobMetricsTest
+MicrometerMetadataTest
+SpringBootMicrometerTracingTest

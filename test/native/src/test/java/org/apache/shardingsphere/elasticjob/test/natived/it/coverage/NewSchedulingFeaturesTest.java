@@ -87,6 +87,21 @@ class NewSchedulingFeaturesTest {
         }
     }
     
+    @Test
+    void assertTimeZoneJobRuns() {
+        String jobName = "nativeTimeZoneJob";
+        CoordinatorRegistryCenter regCenter = createRegCenter("elasticjob-test-native-time-zone");
+        ScheduleJobBootstrap jobBootstrap = new ScheduleJobBootstrap(regCenter, new RecordingSimpleJob(),
+                JobConfiguration.newBuilder(jobName, 1).cron("0/1 * * * * ?").timeZone("GMT+08:00").build());
+        try {
+            jobBootstrap.schedule();
+            ExecutionRecorder.awaitContexts(jobName, 2);
+        } finally {
+            jobBootstrap.shutdown();
+            regCenter.close();
+        }
+    }
+    
     private CoordinatorRegistryCenter createRegCenter(final String namespace) {
         CoordinatorRegistryCenter result = new MemoryRegistryCenter(new MemoryConfiguration(namespace));
         result.init();

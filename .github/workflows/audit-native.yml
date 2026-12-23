@@ -25,6 +25,7 @@ jobs:
       - name: Stock native test
         shell: bash
         run: |
+          set +e
           mkdir -p ci-audit-out
           start=$(date +%s)
           ./mvnw -PnativeTestInElasticJob -T1C -B -e -Dmaven.wagon.http.retryHandler.count=5 clean test 2>&1 | tee ci-audit-out/stock.log
@@ -97,6 +98,7 @@ jobs:
       - name: Native test of the selected classes
         shell: bash
         run: |
+          set +e
           mkdir -p ci-audit-out
           tests=$(grep -v '^#' ci-audit/native/selected-tests.txt | paste -sd, -)
           echo "selected tests: $tests" | tee ci-audit-out/selected.txt
