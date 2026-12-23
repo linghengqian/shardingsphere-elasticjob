@@ -1,15 +1,6 @@
-# test classes of the native audit batch 1, one per line, run by the new-tests job of the audit-native workflow
-ConfigurationRoundTripTest
-CustomSpiJobTest
-JobRemoveTest
-LifecycleTriggerAndDumpTest
-RegistryCenterFactoryTest
-ZookeeperDigestTest
-NonAsciiParametersTest
-NewSchedulingFeaturesTest
-HttpJobMethodTest
-InstanceIdentityTest
+# test classes of the native audit batch 2 (error handlers EMAIL, DINGTALK, WECHAT), one per line, run by the new-tests job of the audit-native workflow
+# BuiltInSpiTypesTest and CustomSpiJobTest are in it to show whether the modules of the three handlers on the class path break the other handlers
+WebhookErrorHandlerTest
+EmailErrorHandlerTest
 BuiltInSpiTypesTest
-MicrometerJobMetricsTest
-MicrometerMetadataTest
-SpringBootMicrometerTracingTest
+CustomSpiJobTest

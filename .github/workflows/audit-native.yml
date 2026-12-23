@@ -162,3 +162,35 @@ jobs:
           name: isolated-out-${{ strategy.job-index }}
           path: ci-audit-out
           retention-days: 14
+
+  metadata-consistency:
+    # JVM only: every class of ElasticJob which the reachability metadata names must exist
+    if: startsWith(github.ref_name, 'ci/audit-native-t2')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up GraalVM CE 25.0.2
+        uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276  # v1.6.6
+        with:
+          java-version: '25.0.2'
+          distribution: 'graalvm-community'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Warm the Maven wrapper
+        run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
+      - name: Run the consistency test on the JVM
+        shell: bash
+        run: |
+          set +e
+          mkdir -p ci-audit-out
+          ./mvnw -B -e -Dmaven.wagon.http.retryHandler.count=5 -pl test/native -am test -Dtest=ReachabilityMetadataConsistencyTest -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee ci-audit-out/consistency.log
+          exit ${PIPESTATUS[0]}
+      - name: Collect
+        if: always()
+        run: bash ci-audit/native/collect.sh ci-audit-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consistency-out
+          path: ci-audit-out
+          retention-days: 14
