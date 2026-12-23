@@ -1,6 +1,2 @@
-# test classes of the native audit batch 2 (error handlers EMAIL, DINGTALK, WECHAT), one per line, run by the new-tests job of the audit-native workflow
-# BuiltInSpiTypesTest and CustomSpiJobTest are in it to show whether the modules of the three handlers on the class path break the other handlers
-WebhookErrorHandlerTest
-EmailErrorHandlerTest
-BuiltInSpiTypesTest
-CustomSpiJobTest
+# test classes of the native audit batch 3 (HTTPS requests with the default trust store), one per line, run by the new-tests job of the audit-native workflow
+HttpsDefaultTrustStoreTest
