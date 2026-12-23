@@ -260,3 +260,51 @@ jobs:
           name: isolated-stock-out-${{ strategy.job-index }}
           path: ci-audit-out
           retention-days: 14
+
+  email-patch:
+    # experiment "baseline plus a metadata file for javax.mail": the EMAIL error handler test with (patched) and without (control) the file of ci-audit/native/javamail-reachability-metadata.json in the test resources
+    if: startsWith(github.ref_name, 'ci/audit-native-e')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        variant: [ 'control', 'patched' ]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up GraalVM CE 25.0.2
+        uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276  # v1.6.6
+        with:
+          java-version: '25.0.2'
+          distribution: 'graalvm-community'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          native-image-job-reports: 'true'
+      - name: Warm the Maven wrapper
+        run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
+      - name: Put the metadata of javax.mail in place
+        if: matrix.variant == 'patched'
+        run: |
+          dir=test/native/src/test/resources/META-INF/native-image/org.apache.shardingsphere.elasticjob/audit-javamail
+          mkdir -p "$dir"
+          cp ci-audit/native/javamail-reachability-metadata.json "$dir/reachability-metadata.json"
+      - name: Native test of the EMAIL error handler
+        shell: bash
+        run: |
+          set +e
+          mkdir -p ci-audit-out
+          echo "variant: ${{ matrix.variant }}" | tee ci-audit-out/selected.txt
+          start=$(date +%s)
+          ./mvnw -PnativeTestInElasticJob -pl test/native -am -T1C -B -e -Dmaven.wagon.http.retryHandler.count=5 -Dtest='EmailErrorHandlerTest' -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false clean test 2>&1 | tee ci-audit-out/native.log
+          rc=${PIPESTATUS[0]}
+          echo "exit=$rc seconds=$(( $(date +%s) - start ))" | tee -a ci-audit-out/timing.txt
+          exit $rc
+      - name: Collect
+        if: always()
+        run: bash ci-audit/native/collect.sh ci-audit-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: email-patch-out-${{ strategy.job-index }}
+          path: ci-audit-out
+          retention-days: 14

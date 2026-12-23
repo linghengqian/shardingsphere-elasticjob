@@ -1,0 +1,19 @@
+{
+  "reflection": [
+    {"condition": {"typeReached": "javax.activation.MailcapCommandMap"}, "type": "com.sun.mail.handlers.image_gif", "allDeclaredConstructors": true},
+    {"condition": {"typeReached": "javax.activation.MailcapCommandMap"}, "type": "com.sun.mail.handlers.image_jpeg", "allDeclaredConstructors": true},
+    {"condition": {"typeReached": "javax.activation.MailcapCommandMap"}, "type": "com.sun.mail.handlers.message_rfc822", "allDeclaredConstructors": true},
+    {"condition": {"typeReached": "javax.activation.MailcapCommandMap"}, "type": "com.sun.mail.handlers.multipart_mixed", "allDeclaredConstructors": true},
+    {"condition": {"typeReached": "javax.activation.MailcapCommandMap"}, "type": "com.sun.mail.handlers.text_html", "allDeclaredConstructors": true},
+    {"condition": {"typeReached": "javax.activation.MailcapCommandMap"}, "type": "com.sun.mail.handlers.text_plain", "allDeclaredConstructors": true},
+    {"condition": {"typeReached": "javax.activation.MailcapCommandMap"}, "type": "com.sun.mail.handlers.text_xml", "allDeclaredConstructors": true},
+    {"condition": {"typeReached": "javax.mail.Session"}, "type": "com.sun.mail.smtp.SMTPTransport", "allDeclaredConstructors": true}
+  ],
+  "resources": [
+    {"condition": {"typeReached": "javax.mail.Session"}, "glob": "META-INF/gfprobe-provider.xml"},
+    {"condition": {"typeReached": "javax.mail.Session"}, "glob": "META-INF/javamail.charset.map"},
+    {"condition": {"typeReached": "javax.mail.Session"}, "glob": "META-INF/javamail.default.address.map"},
+    {"condition": {"typeReached": "javax.mail.Session"}, "glob": "META-INF/javamail.default.providers"},
+    {"condition": {"typeReached": "javax.mail.Session"}, "glob": "META-INF/mailcap"}
+  ]
+}
