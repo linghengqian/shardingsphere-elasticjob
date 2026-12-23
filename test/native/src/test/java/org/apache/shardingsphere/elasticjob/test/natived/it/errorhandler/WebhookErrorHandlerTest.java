@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.shardingsphere.elasticjob.test.natived.it.coverage.errorhandler;
+package org.apache.shardingsphere.elasticjob.test.natived.it.errorhandler;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -26,8 +26,9 @@ import org.apache.shardingsphere.elasticjob.kernel.executor.error.handler.JobErr
 import org.apache.shardingsphere.elasticjob.reg.base.CoordinatorRegistryCenter;
 import org.apache.shardingsphere.elasticjob.reg.memory.MemoryConfiguration;
 import org.apache.shardingsphere.elasticjob.reg.memory.MemoryRegistryCenter;
+import org.apache.shardingsphere.elasticjob.simple.job.SimpleJob;
 import org.apache.shardingsphere.elasticjob.spi.executor.error.handler.JobErrorHandler;
-import org.apache.shardingsphere.elasticjob.test.natived.commons.audit.FailingSimpleJob;
+import org.apache.shardingsphere.elasticjob.spi.executor.item.param.ShardingContext;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -55,6 +56,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 @Timeout(180)
 class WebhookErrorHandlerTest {
+    
+    private static final String FAILURE_MESSAGE = "failure of the native test \u5931\u8D25 \u00FCn\u00EF";
     
     private static final List<String> REQUESTS = new CopyOnWriteArrayList<>();
     
@@ -84,7 +87,7 @@ class WebhookErrorHandlerTest {
     void assertDingtalkHandlerWithSecretAndKeyword() {
         Properties props = new Properties();
         props.setProperty("dingtalk.webhook", url("/dingtalk/robot/send?access_token=native-token"));
-        props.setProperty("dingtalk.keyword", "[native-audit] ");
+        props.setProperty("dingtalk.keyword", "[native-test] ");
         props.setProperty("dingtalk.secret", "native-secret");
         JobErrorHandlerFactory.validateProperties("DINGTALK", props);
         String request = handle("DINGTALK", props, "nativeDingtalkJob");
@@ -93,8 +96,8 @@ class WebhookErrorHandlerTest {
         JsonObject body = parseBody(request);
         assertEquals("text", body.get("msgtype").getAsString());
         String content = body.getAsJsonObject("text").get("content").getAsString();
-        assertThat(content, startsWith("[native-audit] Job 'nativeDingtalkJob' exception occur in job processing"));
-        assertThat(content, containsString(FailingSimpleJob.FAILURE_MESSAGE));
+        assertThat(content, startsWith("[native-test] Job 'nativeDingtalkJob' exception occur in job processing"));
+        assertThat(content, containsString(FAILURE_MESSAGE));
     }
     
     @Test
@@ -119,7 +122,7 @@ class WebhookErrorHandlerTest {
         assertEquals("text", body.get("msgtype").getAsString());
         String content = body.getAsJsonObject("text").get("content").getAsString();
         assertThat(content, startsWith("Job 'nativeWechatJob' exception occur in job processing"));
-        assertThat(content, containsString(FailingSimpleJob.FAILURE_MESSAGE));
+        assertThat(content, containsString(FAILURE_MESSAGE));
     }
     
     @Test
@@ -146,7 +149,7 @@ class WebhookErrorHandlerTest {
         String jobName = "nativeDingtalkHandlerJob";
         CoordinatorRegistryCenter regCenter = new MemoryRegistryCenter(new MemoryConfiguration("elasticjob-test-native-" + jobName));
         regCenter.init();
-        ScheduleJobBootstrap jobBootstrap = new ScheduleJobBootstrap(regCenter, new FailingSimpleJob(),
+        ScheduleJobBootstrap jobBootstrap = new ScheduleJobBootstrap(regCenter, new FailingJob(),
                 JobConfiguration.newBuilder(jobName, 1).cron("0/1 * * * * ?").jobErrorHandlerType("DINGTALK")
                         .setProperty("dingtalk.webhook", url("/job/dingtalk/robot/send?access_token=job-token")).build());
         try {
@@ -161,7 +164,7 @@ class WebhookErrorHandlerTest {
     private String handle(final String type, final Properties props, final String jobName) {
         JobErrorHandler handler = JobErrorHandlerFactory.newInstance(Collections.singletonList(type), props);
         try {
-            handler.handleException(jobName, new IllegalStateException(FailingSimpleJob.FAILURE_MESSAGE));
+            handler.handleException(jobName, new IllegalStateException(FAILURE_MESSAGE));
         } finally {
             handler.close();
         }
@@ -174,5 +177,13 @@ class WebhookErrorHandlerTest {
     
     private String url(final String pathAndQuery) {
         return "http://127.0.0.1:" + httpServer.getAddress().getPort() + pathAndQuery;
+    }
+    
+    private static final class FailingJob implements SimpleJob {
+        
+        @Override
+        public void execute(final ShardingContext shardingContext) {
+            throw new IllegalStateException(FAILURE_MESSAGE);
+        }
     }
 }

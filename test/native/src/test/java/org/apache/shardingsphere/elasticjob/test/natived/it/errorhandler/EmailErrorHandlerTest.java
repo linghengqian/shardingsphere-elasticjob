@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.shardingsphere.elasticjob.test.natived.it.coverage.errorhandler;
+package org.apache.shardingsphere.elasticjob.test.natived.it.errorhandler;
 
 import org.apache.shardingsphere.elasticjob.api.JobConfiguration;
 import org.apache.shardingsphere.elasticjob.bootstrap.type.ScheduleJobBootstrap;
@@ -24,8 +24,8 @@ import org.apache.shardingsphere.elasticjob.reg.base.CoordinatorRegistryCenter;
 import org.apache.shardingsphere.elasticjob.reg.memory.MemoryConfiguration;
 import org.apache.shardingsphere.elasticjob.reg.memory.MemoryRegistryCenter;
 import org.apache.shardingsphere.elasticjob.spi.executor.error.handler.JobErrorHandler;
-import org.apache.shardingsphere.elasticjob.test.natived.commons.audit.FailingSimpleJob;
-import org.apache.shardingsphere.elasticjob.test.natived.commons.audit.FakeSmtpServer;
+import org.apache.shardingsphere.elasticjob.test.natived.commons.job.simple.FailingSimpleJob;
+import org.apache.shardingsphere.elasticjob.test.natived.commons.smtp.FakeSmtpServer;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -75,10 +75,10 @@ class EmailErrorHandlerTest {
         assertEquals("native-user:native-password", smtpServer.getCredentials().get(0));
         String message = findMessage("nativeEmailJob");
         assertThat(message, containsString("Subject: native email subject"));
-        assertThat(message, containsString("To: audit-to@example.org"));
-        assertThat(message, containsString("From: audit-from@example.org"));
+        assertThat(message, containsString("To: to@example.org"));
+        assertThat(message, containsString("From: from@example.org"));
         assertThat(message, containsString("text/html"));
-        assertTrue(smtpServer.getRecipients().stream().anyMatch(each -> each.contains("audit-to@example.org")), smtpServer.getRecipients().toString());
+        assertTrue(smtpServer.getRecipients().stream().anyMatch(each -> each.contains("to@example.org")), smtpServer.getRecipients().toString());
     }
     
     @Test
@@ -117,8 +117,8 @@ class EmailErrorHandlerTest {
         result.setProperty("email.username", "native-user");
         result.setProperty("email.password", "native-password");
         result.setProperty("email.subject", "native email subject");
-        result.setProperty("email.from", "audit-from@example.org");
-        result.setProperty("email.to", "audit-to@example.org");
+        result.setProperty("email.from", "from@example.org");
+        result.setProperty("email.to", "to@example.org");
         return result;
     }
 }

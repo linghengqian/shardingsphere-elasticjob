@@ -1,2 +1,0 @@
-# test classes of the native audit batch 3 (HTTPS requests with the default trust store), one per line, run by the new-tests job of the audit-native workflow
-HttpsDefaultTrustStoreTest

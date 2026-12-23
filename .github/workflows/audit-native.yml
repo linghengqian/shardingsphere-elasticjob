@@ -1,25 +1,19 @@
 name: audit-native
 
+# The final run of the code of the three native image issues, on the unmodified baseline (cb3494ccb) plus the test classes of this branch:
+#   f01-metadata       ReachabilityMetadataConsistencyTest (JVM) and MicrometerMetadataTest (native image): both fail
+#   f02-webhook-https  WebhookErrorHandlerTest and HttpsDefaultTrustStoreTest (native image): both pass
+#   f03-email          EmailErrorHandlerTest (native image) without the reachability metadata file of javax.mail: 2 of 3 fail, and with it: 3 of 3 pass
+# The earlier jobs of the audit (stock tests, regeneration, isolation, bisect, macOS) are in the history of this branch.
 on:
   push:
-    branches: [ 'ci/audit-native**' ]
+    branches: [ 'ci/audit-native-final' ]
   workflow_dispatch:
-    inputs:
-      variants:
-        description: 'email-patch job: JSON array of the variants, control and patched'
-        required: false
-        default: '["patched"]'
-      metadata:
-        description: 'email-patch job: JSON text of the metadata file of the patched variant, empty for ci-audit/native/javamail-reachability-metadata.json'
-        required: false
-        default: ''
 
 jobs:
-  stock:
-    # the unmodified baseline: the stock command of graalvm.yml
-    if: github.ref_name == 'ci/audit-native'
+  f01-metadata:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Set up GraalVM CE 25.0.2
@@ -31,68 +25,39 @@ jobs:
           native-image-job-reports: 'true'
       - name: Warm the Maven wrapper
         run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
-      - name: Stock native test
+      - name: JVM test ReachabilityMetadataConsistencyTest
         shell: bash
         run: |
           set +e
-          mkdir -p ci-audit-out
-          start=$(date +%s)
-          ./mvnw -PnativeTestInElasticJob -T1C -B -e -Dmaven.wagon.http.retryHandler.count=5 clean test 2>&1 | tee ci-audit-out/stock.log
-          rc=${PIPESTATUS[0]}
-          end=$(date +%s)
-          echo "exit=$rc seconds=$((end-start))" | tee -a ci-audit-out/timing.txt
-          exit $rc
-      - name: Collect
-        if: always()
-        run: bash ci-audit/native/collect.sh ci-audit-out
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: stock-out
-          path: ci-audit-out
-          retention-days: 14
-
-  agent-regenerate:
-    # regenerate the checked-in metadata with the tracing agent and compare it with the committed one
-    if: github.ref_name == 'ci/audit-native'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up GraalVM CE 25.0.2
-        uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276  # v1.6.6
-        with:
-          java-version: '25.0.2'
-          distribution: 'graalvm-community'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Warm the Maven wrapper
-        run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
-      - name: Run the tests with the tracing agent
+          mkdir -p ci-audit-out/jvm
+          ./mvnw -B -e -Dmaven.wagon.http.retryHandler.count=5 -pl test/native -am test -Dtest=ReachabilityMetadataConsistencyTest -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee ci-audit-out/jvm/mvn.log
+          echo "${PIPESTATUS[0]}" > ci-audit-out/jvm/exit.txt
+          bash ci-audit/native/collect.sh ci-audit-out/jvm
+      - name: Native test MicrometerMetadataTest
         shell: bash
         run: |
-          mkdir -p ci-audit-out
-          ./mvnw -PgenerateMetadata -e -T1C -B -Dmaven.wagon.http.retryHandler.count=5 clean test native:metadata-copy 2>&1 | tee ci-audit-out/agent.log
-          exit ${PIPESTATUS[0]}
-      - name: Diff against the committed metadata
-        if: always()
+          set +e
+          mkdir -p ci-audit-out/native
+          start=$(date +%s)
+          ./mvnw -PnativeTestInElasticJob -B -e -Dmaven.wagon.http.retryHandler.count=5 -pl test/native -am test -Dtest=MicrometerMetadataTest -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee ci-audit-out/native/mvn.log
+          echo "${PIPESTATUS[0]}" > ci-audit-out/native/exit.txt
+          echo "seconds=$(( $(date +%s) - start ))" > ci-audit-out/native/seconds.txt
+          bash ci-audit/native/collect.sh ci-audit-out/native
+      - name: Check the outcome, both runs have to fail
+        shell: bash
         run: |
-          mkdir -p ci-audit-out
-          git status --short | tee ci-audit-out/git-status.txt
-          git diff --stat | tee ci-audit-out/git-diff-stat.txt
-          git diff > ci-audit-out/git-diff.patch
-          bash ci-audit/native/collect.sh ci-audit-out
+          echo "JVM exit: $(cat ci-audit-out/jvm/exit.txt), native exit: $(cat ci-audit-out/native/exit.txt)"
+          [ "$(cat ci-audit-out/jvm/exit.txt)" != "0" ] && [ "$(cat ci-audit-out/native/exit.txt)" != "0" ]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: agent-out
+          name: f01-out
           path: ci-audit-out
           retention-days: 14
 
-  new-tests:
-    # the new native tests of this branch on the unmodified main code, only the classes listed in ci-audit/native/selected-tests.txt
-    if: startsWith(github.ref_name, 'ci/audit-native-t')
+  f02-webhook-https:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Set up GraalVM CE 25.0.2
@@ -104,182 +69,31 @@ jobs:
           native-image-job-reports: 'true'
       - name: Warm the Maven wrapper
         run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
-      - name: Native test of the selected classes
+      - name: Native test WebhookErrorHandlerTest and HttpsDefaultTrustStoreTest
         shell: bash
         run: |
           set +e
-          mkdir -p ci-audit-out
-          tests=$(grep -v '^#' ci-audit/native/selected-tests.txt | paste -sd, -)
-          echo "selected tests: $tests" | tee ci-audit-out/selected.txt
+          mkdir -p ci-audit-out/native
           start=$(date +%s)
-          ./mvnw -PnativeTestInElasticJob -pl test/native -am -T1C -B -e -Dmaven.wagon.http.retryHandler.count=5 -Dtest="$tests" -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false clean test 2>&1 | tee ci-audit-out/native.log
-          rc=${PIPESTATUS[0]}
-          end=$(date +%s)
-          echo "exit=$rc seconds=$((end-start))" | tee -a ci-audit-out/timing.txt
-          exit $rc
-      - name: Collect
-        if: always()
-        run: bash ci-audit/native/collect.sh ci-audit-out
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: new-tests-out
-          path: ci-audit-out
-          retention-days: 14
-
-  isolated:
-    # one native image per entry of the matrix, so that no other test reaches the classes which the reachability metadata uses as conditions
-    if: startsWith(github.ref_name, 'ci/audit-native-i')
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 3
-      matrix:
-        test:
-          - 'LifecycleOnlyTest#assertRegistryCenterFactory'
-          - 'LifecycleOnlyTest#assertConfigurationApi'
-          - 'LifecycleOnlyTest#assertStatisticsApis'
-          - 'LifecycleOnlyTest#assertOperateApi'
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up GraalVM CE 25.0.2
-        uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276  # v1.6.6
-        with:
-          java-version: '25.0.2'
-          distribution: 'graalvm-community'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Warm the Maven wrapper
-        run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
-      - name: Native test of one test method
+          ./mvnw -PnativeTestInElasticJob -B -e -Dmaven.wagon.http.retryHandler.count=5 -pl test/native -am test -Dtest=WebhookErrorHandlerTest,HttpsDefaultTrustStoreTest -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee ci-audit-out/native/mvn.log
+          echo "${PIPESTATUS[0]}" > ci-audit-out/native/exit.txt
+          echo "seconds=$(( $(date +%s) - start ))" > ci-audit-out/native/seconds.txt
+          bash ci-audit/native/collect.sh ci-audit-out/native
+      - name: Check the outcome, the run has to pass
         shell: bash
         run: |
-          set +e
-          mkdir -p ci-audit-out
-          echo "selected test: ${{ matrix.test }}" | tee ci-audit-out/selected.txt
-          start=$(date +%s)
-          ./mvnw -PnativeTestInElasticJob -pl test/native -am -T1C -B -e -Dmaven.wagon.http.retryHandler.count=5 -Dtest='${{ matrix.test }}' -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false clean test 2>&1 | tee ci-audit-out/native.log
-          rc=${PIPESTATUS[0]}
-          echo "exit=$rc seconds=$(( $(date +%s) - start ))" | tee -a ci-audit-out/timing.txt
-          exit $rc
-      - name: Collect
-        if: always()
-        run: bash ci-audit/native/collect.sh ci-audit-out
+          echo "native exit: $(cat ci-audit-out/native/exit.txt)"
+          [ "$(cat ci-audit-out/native/exit.txt)" = "0" ]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: isolated-out-${{ strategy.job-index }}
+          name: f02-out
           path: ci-audit-out
           retention-days: 14
 
-  metadata-consistency:
-    # JVM only: every class of ElasticJob which the reachability metadata names must exist
-    if: startsWith(github.ref_name, 'ci/audit-native-t2')
+  f03-email:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up GraalVM CE 25.0.2
-        uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276  # v1.6.6
-        with:
-          java-version: '25.0.2'
-          distribution: 'graalvm-community'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Warm the Maven wrapper
-        run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
-      - name: Run the consistency test on the JVM
-        shell: bash
-        run: |
-          set +e
-          mkdir -p ci-audit-out
-          ./mvnw -B -e -Dmaven.wagon.http.retryHandler.count=5 -pl test/native -am test -Dtest=ReachabilityMetadataConsistencyTest -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee ci-audit-out/consistency.log
-          exit ${PIPESTATUS[0]}
-      - name: Collect
-        if: always()
-        run: bash ci-audit/native/collect.sh ci-audit-out
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: consistency-out
-          path: ci-audit-out
-          retention-days: 14
-
-  isolated-stock:
-    # every test class of the stock native tests alone in its own native image, like an application which does not run the other tests before
-    if: startsWith(github.ref_name, 'ci/audit-native-s')
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        test:
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.coverage.MicrometerMetadataTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.etcd.EtcdJavaTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.etcd.EtcdOperationJavaTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.memory.MemoryJavaTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.memory.MemoryOperationJavaTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.nacos.NacosJavaTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.operation.JavaTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.AnnotationJavaTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.AnnotationSpringBootTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.JavaTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringBootDTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringBootEtcdRegistryCenterTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringBootJobListenerBeanTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringBootMemoryRegistryCenterTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringBootNacosRegistryCenterTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceCustomJobTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceEtcdRegistryCenterTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceHttpJobTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceJobListenerBeanTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceJobScannerTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceJobTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceMemoryRegistryCenterTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceNacosRegistryCenterTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceSnapshotTest'
-          - 'org.apache.shardingsphere.elasticjob.test.natived.it.staticd.SpringNamespaceZookeeperRegistryCenterTest'
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up GraalVM CE 25.0.2
-        uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276  # v1.6.6
-        with:
-          java-version: '25.0.2'
-          distribution: 'graalvm-community'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Warm the Maven wrapper
-        run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
-      - name: Native test of one class
-        shell: bash
-        run: |
-          set +e
-          mkdir -p ci-audit-out
-          echo "selected test: ${{ matrix.test }}" | tee ci-audit-out/selected.txt
-          start=$(date +%s)
-          ./mvnw -PnativeTestInElasticJob -pl test/native -am -T1C -B -e -Dmaven.wagon.http.retryHandler.count=5 -Dtest='${{ matrix.test }}' -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false clean test 2>&1 | tee ci-audit-out/native.log
-          rc=${PIPESTATUS[0]}
-          echo "exit=$rc seconds=$(( $(date +%s) - start ))" | tee -a ci-audit-out/timing.txt
-          exit $rc
-      - name: Collect
-        if: always()
-        run: bash ci-audit/native/collect.sh ci-audit-out
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: isolated-stock-out-${{ strategy.job-index }}
-          path: ci-audit-out
-          retention-days: 14
-
-  email-patch:
-    # experiment "baseline plus a metadata file for javax.mail": the EMAIL error handler test with (patched) and without (control) the file of ci-audit/native/javamail-reachability-metadata.json in the test resources
-    if: startsWith(github.ref_name, 'ci/audit-native-e')
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        variant: ${{ fromJSON(github.event.inputs.variants || '["patched"]') }}
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Set up GraalVM CE 25.0.2
@@ -291,33 +105,43 @@ jobs:
           native-image-job-reports: 'true'
       - name: Warm the Maven wrapper
         run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
-      - name: Put the metadata of javax.mail in place
-        if: matrix.variant == 'patched'
-        env:
-          EXTRA_METADATA: ${{ github.event.inputs.metadata }}
+      - name: Native test EmailErrorHandlerTest without the metadata file (control)
+        shell: bash
         run: |
-          dir=test/native/src/test/resources/META-INF/native-image/org.apache.shardingsphere.elasticjob/audit-javamail
-          mkdir -p "$dir" ci-audit-out
-          if [ -n "$EXTRA_METADATA" ]; then printf '%s' "$EXTRA_METADATA" > "$dir/reachability-metadata.json"; else cp ci-audit/native/javamail-reachability-metadata.json "$dir/reachability-metadata.json"; fi
+          set +e
+          mkdir -p ci-audit-out/control
+          start=$(date +%s)
+          ./mvnw -PnativeTestInElasticJob -B -e -Dmaven.wagon.http.retryHandler.count=5 -pl test/native -am clean test -Dtest=EmailErrorHandlerTest -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee ci-audit-out/control/mvn.log
+          echo "${PIPESTATUS[0]}" > ci-audit-out/control/exit.txt
+          echo "seconds=$(( $(date +%s) - start ))" > ci-audit-out/control/seconds.txt
+          bash ci-audit/native/collect.sh ci-audit-out/control
+      - name: Put the reachability metadata file of javax.mail into the module of the EMAIL error handler
+        shell: bash
+        run: |
+          dir=ecosystem/error-handler/email/src/main/resources/META-INF/native-image/org.apache.shardingsphere.elasticjob/elasticjob-error-handler-email
+          mkdir -p "$dir" ci-audit-out/patched
+          cp ci-audit/native/javamail-reachability-metadata.json "$dir/reachability-metadata.json"
           python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$dir/reachability-metadata.json"
-          cp "$dir/reachability-metadata.json" ci-audit-out/applied-metadata.json
-      - name: Native test of the EMAIL error handler
+          sha256sum ci-audit/native/javamail-reachability-metadata.json "$dir/reachability-metadata.json" | tee ci-audit-out/patched/applied-metadata.sha256
+          cp "$dir/reachability-metadata.json" ci-audit-out/patched/applied-metadata.json
+          git status --short | tee ci-audit-out/patched/git-status.txt
+      - name: Native test EmailErrorHandlerTest with the metadata file
         shell: bash
         run: |
           set +e
-          mkdir -p ci-audit-out
-          echo "variant: ${{ matrix.variant }}" | tee ci-audit-out/selected.txt
           start=$(date +%s)
-          ./mvnw -PnativeTestInElasticJob -pl test/native -am -T1C -B -e -Dmaven.wagon.http.retryHandler.count=5 -Dtest='EmailErrorHandlerTest' -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false clean test 2>&1 | tee ci-audit-out/native.log
-          rc=${PIPESTATUS[0]}
-          echo "exit=$rc seconds=$(( $(date +%s) - start ))" | tee -a ci-audit-out/timing.txt
-          exit $rc
-      - name: Collect
-        if: always()
-        run: bash ci-audit/native/collect.sh ci-audit-out
+          ./mvnw -PnativeTestInElasticJob -B -e -Dmaven.wagon.http.retryHandler.count=5 -pl test/native -am clean test -Dtest=EmailErrorHandlerTest -Dsurefire.failIfNoSpecifiedTests=false 2>&1 | tee ci-audit-out/patched/mvn.log
+          echo "${PIPESTATUS[0]}" > ci-audit-out/patched/exit.txt
+          echo "seconds=$(( $(date +%s) - start ))" > ci-audit-out/patched/seconds.txt
+          bash ci-audit/native/collect.sh ci-audit-out/patched
+      - name: Check the outcome, the control has to fail and the run with the file has to pass
+        shell: bash
+        run: |
+          echo "control exit: $(cat ci-audit-out/control/exit.txt), with the metadata file exit: $(cat ci-audit-out/patched/exit.txt)"
+          [ "$(cat ci-audit-out/control/exit.txt)" != "0" ] && [ "$(cat ci-audit-out/patched/exit.txt)" = "0" ]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: email-patch-out-${{ strategy.job-index }}
+          name: f03-out
           path: ci-audit-out
           retention-days: 14
