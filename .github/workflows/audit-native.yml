@@ -77,3 +77,41 @@ jobs:
           name: agent-out
           path: ci-audit-out
           retention-days: 14
+
+  new-tests:
+    # the new native tests of this branch on the unmodified main code, only the classes listed in ci-audit/native/selected-tests.txt
+    if: startsWith(github.ref_name, 'ci/audit-native-t')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up GraalVM CE 25.0.2
+        uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276  # v1.6.6
+        with:
+          java-version: '25.0.2'
+          distribution: 'graalvm-community'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          native-image-job-reports: 'true'
+      - name: Warm the Maven wrapper
+        run: for i in 1 2 3 4 5; do ./mvnw -v && break; sleep 30; done
+      - name: Native test of the selected classes
+        shell: bash
+        run: |
+          mkdir -p ci-audit-out
+          tests=$(grep -v '^#' ci-audit/native/selected-tests.txt | paste -sd, -)
+          echo "selected tests: $tests" | tee ci-audit-out/selected.txt
+          start=$(date +%s)
+          ./mvnw -PnativeTestInElasticJob -pl test/native -am -T1C -B -e -Dmaven.wagon.http.retryHandler.count=5 -Dtest="$tests" -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false clean test 2>&1 | tee ci-audit-out/native.log
+          rc=${PIPESTATUS[0]}
+          end=$(date +%s)
+          echo "exit=$rc seconds=$((end-start))" | tee -a ci-audit-out/timing.txt
+          exit $rc
+      - name: Collect
+        if: always()
+        run: bash ci-audit/native/collect.sh ci-audit-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: new-tests-out
+          path: ci-audit-out
+          retention-days: 14

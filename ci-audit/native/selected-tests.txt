@@ -1,0 +1,11 @@
+# test classes of the native audit batch 1, one per line, run by the new-tests job of the audit-native workflow
+ConfigurationRoundTripTest
+CustomSpiJobTest
+JobRemoveTest
+LifecycleTriggerAndDumpTest
+RegistryCenterFactoryTest
+ZookeeperDigestTest
+NonAsciiParametersTest
+NewSchedulingFeaturesTest
+HttpJobMethodTest
+InstanceIdentityTest
