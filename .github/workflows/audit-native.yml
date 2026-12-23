@@ -205,6 +205,7 @@ jobs:
       max-parallel: 4
       matrix:
         test:
+          - 'org.apache.shardingsphere.elasticjob.test.natived.it.coverage.MicrometerMetadataTest'
           - 'org.apache.shardingsphere.elasticjob.test.natived.it.etcd.EtcdJavaTest'
           - 'org.apache.shardingsphere.elasticjob.test.natived.it.etcd.EtcdOperationJavaTest'
           - 'org.apache.shardingsphere.elasticjob.test.natived.it.memory.MemoryJavaTest'
