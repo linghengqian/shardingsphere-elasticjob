@@ -20,6 +20,7 @@ package org.apache.shardingsphere.elasticjob.kernel.internal.sharding;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.shardingsphere.elasticjob.api.JobConfiguration;
 import org.apache.shardingsphere.elasticjob.kernel.infra.exception.JobConfigurationException;
+import org.apache.shardingsphere.elasticjob.kernel.infra.exception.JobSystemException;
 import org.apache.shardingsphere.elasticjob.kernel.infra.util.BlockUtils;
 import org.apache.shardingsphere.elasticjob.kernel.infra.util.BoundedWaitGuard;
 import org.apache.shardingsphere.elasticjob.kernel.infra.util.WaitTimeoutNotifier;
@@ -27,6 +28,7 @@ import org.apache.shardingsphere.elasticjob.kernel.internal.sharding.strategy.Jo
 import org.apache.shardingsphere.elasticjob.kernel.infra.yaml.YamlEngine;
 import org.apache.shardingsphere.elasticjob.kernel.internal.config.ConfigurationService;
 import org.apache.shardingsphere.elasticjob.kernel.internal.election.LeaderService;
+import org.apache.shardingsphere.elasticjob.kernel.internal.failover.FailoverNode;
 import org.apache.shardingsphere.elasticjob.kernel.internal.instance.InstanceNode;
 import org.apache.shardingsphere.elasticjob.kernel.internal.instance.InstanceService;
 import org.apache.shardingsphere.elasticjob.kernel.internal.schedule.JobRegistry;
@@ -54,6 +56,8 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 public final class ShardingService {
+    
+    private static final int MAX_FENCING_TOKEN_CAS_ATTEMPTS = 100;
     
     // How many times the leader server shards for one call, so that job servers or a job configuration which keep changing do not keep it sharding. The sharding flag is kept for the next fire then.
     private static final int MAX_SHARDING_ROUNDS = 3;
@@ -280,10 +284,15 @@ public final class ShardingService {
     }
     
     private boolean writeShardingResult(final JobConfiguration jobConfig, final List<JobInstance> eligibleJobInstances) {
+        final long fencingToken = increaseFencingToken();
+        // The sharding assignment decides the sharding items again, so the instance which the rotation of a single sharding job selected is cleared. It is cleared
+        // before the necessary flag is removed with the sharding result, so that an instance which sees no resharding reads no stale rotation.
+        jobNodeStorage.removeJobNodeIfExisted(ShardingNode.NEXT_JOB_INSTANCE_IP);
         int shardingTotalCount = jobConfig.getShardingTotalCount();
         resetShardingInfo(shardingTotalCount);
         JobShardingStrategy jobShardingStrategy = TypedSPILoader.getService(JobShardingStrategy.class, jobConfig.getJobShardingStrategyType());
-        boolean result = jobNodeStorage.executeInTransactionStrict(getShardingResultTransactionOperations(jobShardingStrategy.sharding(eligibleJobInstances, jobName, shardingTotalCount)));
+        boolean result = jobNodeStorage.executeInTransactionStrict(
+                getShardingResultTransactionOperations(fencingToken, jobShardingStrategy.sharding(eligibleJobInstances, jobName, shardingTotalCount)));
         if (!result) {
             log.error("Job '{}' sharding transaction failed due to a registry center exception; clearing PROCESSING flag to avoid indefinite blocking of other instances.", jobName);
         }
@@ -404,6 +413,13 @@ public final class ShardingService {
     private void resetShardingInfo(final int shardingTotalCount) {
         for (int i = 0; i < shardingTotalCount; i++) {
             jobNodeStorage.removeJobNodeIfExisted(ShardingNode.getInstanceNode(i));
+            // The fence is written again with the sharding result, in the same transaction as the instance node, so an empty fence is never read as an assignment.
+            jobNodeStorage.removeJobNodeIfExisted(ShardingNode.getFenceNode(i));
+            // The failover state of the item belongs to the assignment which is replaced. Left behind, a failover of the item would run it on the instance which
+            // the sharding has assigned it to, in addition to the execution of that instance.
+            jobNodeStorage.removeJobNodeIfExisted(FailoverNode.getItemsNode(i));
+            jobNodeStorage.removeJobNodeIfExisted(FailoverNode.getExecutionFailoverNode(i));
+            jobNodeStorage.removeJobNodeIfExisted(FailoverNode.getExecutingFailoverNode(i));
             jobNodeStorage.createJobNodeIfNeeded(ShardingNode.ROOT + "/" + i);
         }
         int actualShardingTotalCount = jobNodeStorage.getJobNodeChildrenKeys(ShardingNode.ROOT).size();
@@ -424,13 +440,15 @@ public final class ShardingService {
         }
     }
     
-    private List<TransactionOperation> getShardingResultTransactionOperations(final Map<JobInstance, List<Integer>> shardingResults) {
-        List<TransactionOperation> result = new ArrayList<>(shardingResults.size() + 1);
+    private List<TransactionOperation> getShardingResultTransactionOperations(final long fencingToken, final Map<JobInstance, List<Integer>> shardingResults) {
+        List<TransactionOperation> result = new ArrayList<>(shardingResults.size() * 2 + 1);
         for (Entry<JobInstance, List<Integer>> entry : shardingResults.entrySet()) {
             for (int shardingItem : entry.getValue()) {
                 String key = jobNodePath.getFullPath(ShardingNode.getInstanceNode(shardingItem));
                 String value = new String(entry.getKey().getJobInstanceId().getBytes(), StandardCharsets.UTF_8);
                 result.add(TransactionOperation.opAdd(key, value));
+                String fenceKey = jobNodePath.getFullPath(ShardingNode.getFenceNode(shardingItem));
+                result.add(TransactionOperation.opAdd(fenceKey, ItemFence.format(fencingToken, entry.getKey().getJobInstanceId())));
             }
         }
         result.add(TransactionOperation.opDelete(jobNodePath.getFullPath(ShardingNode.NECESSARY)));
@@ -488,6 +506,56 @@ public final class ShardingService {
     
     private boolean isRunningItem(final int item) {
         return jobNodeStorage.isJobNodeExisted(ShardingNode.getRunningNode(item));
+    }
+    
+    /**
+     * Increase the fencing token of the job, so that the executions started from now on carry a larger one than the executions started before.
+     *
+     * <p>
+     * It is increased whenever the sharding items are assigned again, by resharding, by failover or by the rotation of a job with a single sharding item and
+     * the {@code SINGLE_SHARDING_BALANCE} sharding strategy. Sharding, failover and the rotation may run on different instances at the same time, so the token
+     * is increased by a compare-and-set, which the registry center serializes across all job instances, and which fails for the increase which another
+     * instance has made first. The increase is retried from the value it has now, and is given up after a bounded number of attempts, so that a
+     * compare-and-set which never succeeds fails the sharding instead of blocking it.
+     * </p>
+     *
+     * @return the new fencing token
+     * @throws JobSystemException if the fencing token cannot be increased within the bounded number of attempts
+     */
+    public long increaseFencingToken() {
+        for (int attempt = 0; attempt < MAX_FENCING_TOKEN_CAS_ATTEMPTS; attempt++) {
+            String current = jobNodeStorage.getJobNodeDataDirectly(ShardingNode.FENCING_TOKEN);
+            long result = null == current || current.isEmpty() ? 1L : Long.parseLong(current) + 1L;
+            if (jobNodeStorage.compareAndSetJobNode(ShardingNode.FENCING_TOKEN, current, result, false)) {
+                return result;
+            }
+        }
+        throw new JobSystemException("Fencing token of job '%s' could not be increased after %d attempts.", jobName, MAX_FENCING_TOKEN_CAS_ATTEMPTS);
+    }
+    
+    /**
+     * Get the fence of a sharding item, which holds the fencing token and the job instance of its latest assignment, read in one step.
+     *
+     * @param item sharding item
+     * @return fence of the sharding item
+     */
+    public ItemFence getItemFence(final int item) {
+        return ItemFence.read(jobNodeStorage, item);
+    }
+    
+    /**
+     * Get the fencing token of the job.
+     *
+     * @return fencing token, which is zero if it has never been increased
+     */
+    public long getFencingToken() {
+        return readFencingToken(jobNodeStorage);
+    }
+    
+    // Also read for the sharding contexts of the job, see ExecutionContextService.
+    static long readFencingToken(final JobNodeStorage jobNodeStorage) {
+        String result = jobNodeStorage.getJobNodeDataDirectly(ShardingNode.FENCING_TOKEN);
+        return null == result || result.isEmpty() ? 0L : Long.parseLong(result);
     }
     
     /**

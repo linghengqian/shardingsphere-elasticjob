@@ -414,6 +414,50 @@ public final class ZookeeperRegistryCenter implements CoordinatorRegistryCenter 
     }
     
     @Override
+    public boolean compareAndSet(final String key, final String expectedValue, final String value, final boolean ephemeral) {
+        if (isClientClosed()) {
+            return false;
+        }
+        try {
+            Stat stat = new Stat();
+            byte[] current = readData(key, stat);
+            if (null == current) {
+                if (null != expectedValue) {
+                    return false;
+                }
+                client.create().creatingParentsIfNeeded().withMode(ephemeral ? CreateMode.EPHEMERAL : CreateMode.PERSISTENT).forPath(key, value.getBytes(StandardCharsets.UTF_8));
+                return true;
+            }
+            if (!Objects.equals(expectedValue, new String(current, StandardCharsets.UTF_8))) {
+                return false;
+            }
+            // The version makes the write fail if the node has changed since it was read.
+            client.setData().withVersion(stat.getVersion()).forPath(key, value.getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (final KeeperException.NodeExistsException | KeeperException.NoNodeException | KeeperException.BadVersionException ex) {
+            // The node has been created, removed or changed by another client since it was read.
+            return false;
+            // CHECKSTYLE:OFF
+        } catch (final Exception ex) {
+            // CHECKSTYLE:ON
+            if (isClientClosed()) {
+                return false;
+            }
+            RegExceptionHandler.handleException(ex);
+            return false;
+        }
+    }
+    
+    // The data of the key with its stat, or null if the key does not exist.
+    private byte[] readData(final String key, final Stat stat) throws Exception {
+        try {
+            return client.getData().storingStatIn(stat).forPath(key);
+        } catch (final KeeperException.NoNodeException ex) {
+            return null;
+        }
+    }
+    
+    @Override
     public void remove(final String key) {
         if (isClientClosed()) {
             return;
@@ -501,43 +545,6 @@ public final class ZookeeperRegistryCenter implements CoordinatorRegistryCenter 
         };
         client.getConnectionStateListenable().addListener(connStateListener);
         connStateListeners.computeIfAbsent(key, k -> new LinkedList<>()).add(connStateListener);
-    }
-    
-    @Override
-    public boolean compareAndSet(final String key, final String expectedValue, final String value) {
-        if (isClientClosed()) {
-            return false;
-        }
-        try {
-            Stat stat = new Stat();
-            byte[] current;
-            try {
-                current = client.getData().storingStatIn(stat).forPath(key);
-            } catch (final KeeperException.NoNodeException ignored) {
-                if (null != expectedValue) {
-                    return false;
-                }
-                client.create().creatingParentsIfNeeded().withMode(CreateMode.PERSISTENT).forPath(key, value.getBytes(StandardCharsets.UTF_8));
-                return true;
-            }
-            String currentValue = null == current ? null : new String(current, StandardCharsets.UTF_8);
-            if (!Objects.equals(currentValue, expectedValue)) {
-                return false;
-            }
-            // The version makes the write fail if the node has changed since it was read, so the comparison and the write are one operation.
-            client.setData().withVersion(stat.getVersion()).forPath(key, value.getBytes(StandardCharsets.UTF_8));
-            return true;
-        } catch (final KeeperException.BadVersionException | KeeperException.NodeExistsException ignored) {
-            return false;
-            // CHECKSTYLE:OFF
-        } catch (final Exception ex) {
-            // CHECKSTYLE:ON
-            if (isClientClosed()) {
-                return false;
-            }
-            RegExceptionHandler.handleException(ex);
-            return false;
-        }
     }
     
     @Override

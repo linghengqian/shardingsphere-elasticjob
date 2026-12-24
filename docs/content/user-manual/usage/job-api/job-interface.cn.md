@@ -99,7 +99,7 @@ echo sharding execution context is $*
 作业运行时将输出：
 
 ```
-sharding execution context is {"jobName":"scriptElasticDemoJob","shardingTotalCount":10,"jobParameter":"","shardingItem":0,"shardingParameter":"A"}
+sharding execution context is {"jobName":"scriptElasticDemoJob","shardingTotalCount":10,"jobParameter":"","shardingItem":0,"shardingParameter":"A","fencingToken":1}
 ```
 
 ## HTTP作业（3.0.0-beta 提供）
@@ -135,13 +135,14 @@ public class HttpJobController {
 
 execute接口将输出：
 ```
-execute from source : ejob, shardingContext : {"jobName":"scriptElasticDemoJob","shardingTotalCount":3,"jobParameter":"","shardingItem":0,"shardingParameter":"Beijing"}
+execute from source : ejob, shardingContext : {"jobName":"scriptElasticDemoJob","shardingTotalCount":3,"jobParameter":"","shardingItem":0,"shardingParameter":"Beijing","fencingToken":1}
 ```
 
 ## 执行超时
 
 配置了属性 `executionTimeoutMillis` 后，分片项超过超时时间仍在执行时，执行该分片项的线程会被中断。
 Java 无法强制停止线程，因此作业需要响应中断，否则作业会继续运行并占用其线程。
+忽略中断的作业会继续运行。在线程返回之前，本实例上该作业的每次触发都会被错过，因此该作业在此之前不会再在本实例上运行。
 详情请参见[配置手册](/cn/user-manual/configuration)。
 
 `Thread.sleep()`、`Object.wait()`、`BlockingQueue.take()` 等阻塞操作会在线程被中断时抛出 `InterruptedException`，应让它向上抛出作业。
@@ -169,3 +170,21 @@ public class MyElasticJob implements SimpleJob {
 因此，`execute` 可能在上游作业开始很久之后才被调用。一次调用也可能覆盖作业等待期间上游完成的多个轮次。
 
 分片项运行失败时，这一轮不算已用过。下一次触发时，同一轮会再次运行。因此 `execute` 必须能针对同一批数据安全地再次运行。
+
+## 防护令牌（Fencing Token）
+
+`ShardingContext#getFencingToken()` 返回分片项的防护令牌。防护令牌是一个数字，作业的分片项每次因重新分片或失效转移而被重新分配时，以及只有一个分片项且使用 `SINGLE_SHARDING_BALANCE` 分片策略的作业在一次运行结束后轮到下一个作业实例时，它都会增加。因此，之后启动的执行携带的令牌比之前的执行更大。脚本作业在最后一个参数的 JSON 中通过 `fencingToken` 字段获取该令牌，HTTP 作业则在 `shardingContext` 请求头的 JSON 中携带同名字段。
+
+ElasticJob 会在启动执行前检查令牌，但无法停止已经在运行的执行。这样的执行可能在其他实例接管分片项之后仍然写入下游系统。
+
+当实例与注册中心的连接丢失时，ElasticJob 会暂停该作业，并中断该实例上正在运行的分片项，因为实例的会话过期后，其他实例可能接管这些分片项。忽略中断的作业会继续运行，见[执行超时](#执行超时)。
+
+因此，下游系统必须自行检查，ElasticJob 无法代为完成。
+
+- 为每个分片项记录已接受的最大令牌；
+- 拒绝令牌小于该值的写入。
+
+例如，下游系统中的表为每个分片项保存已接受的最大令牌：
+
+1. 分片项 2 的写入携带令牌 `7`，表接受该写入，并保存 `7`。
+2. 分片项 2 的一次慢执行在该分片项被接管之前启动，它携带令牌 `6` 写入。表拒绝该写入，因为 `6` 小于 `7`。

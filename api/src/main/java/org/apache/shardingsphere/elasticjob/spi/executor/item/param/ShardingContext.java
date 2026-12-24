@@ -40,4 +40,16 @@ public final class ShardingContext {
     private final int shardingItem;
     
     private final String shardingParameter;
+    
+    /**
+     * Fencing token of the sharding item.
+     *
+     * <p>
+     * It increases whenever the sharding items of the job are assigned again, by resharding, by failover or by the rotation of a job with a single sharding
+     * item and the {@code SINGLE_SHARDING_BALANCE} sharding strategy, so an execution started later carries a larger token than the executions started before
+     * it. A downstream system which has received a larger token for the sharding item must reject a write carrying a smaller one, because that write comes
+     * from an execution which the job has taken away from its instance.
+     * </p>
+     */
+    private final long fencingToken;
 }

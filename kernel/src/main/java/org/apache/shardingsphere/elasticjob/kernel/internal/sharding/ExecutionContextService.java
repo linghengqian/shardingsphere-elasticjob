@@ -69,13 +69,17 @@ public final class ExecutionContextService {
     public ShardingContexts getJobShardingContext(final List<Integer> shardingItems, final ExecutionType executionType) {
         JobConfiguration jobConfig = configService.load(false);
         removeRunningIfMonitorExecution(jobConfig.isMonitorExecution(), shardingItems);
+        ShardingContexts result;
         if (shardingItems.isEmpty()) {
-            return new ShardingContexts(buildTaskId(jobConfig, shardingItems, executionType), jobConfig.getJobName(), jobConfig.getShardingTotalCount(),
+            result = new ShardingContexts(buildTaskId(jobConfig, shardingItems, executionType), jobConfig.getJobName(), jobConfig.getShardingTotalCount(),
                     jobConfig.getJobParameter(), Collections.emptyMap());
+        } else {
+            Map<Integer, String> shardingItemParameterMap = new ShardingItemParameters(jobConfig.getShardingItemParameters()).getMap();
+            result = new ShardingContexts(buildTaskId(jobConfig, shardingItems, executionType), jobConfig.getJobName(), jobConfig.getShardingTotalCount(),
+                    jobConfig.getJobParameter(), getAssignedShardingItemParameterMap(shardingItems, shardingItemParameterMap));
         }
-        Map<Integer, String> shardingItemParameterMap = new ShardingItemParameters(jobConfig.getShardingItemParameters()).getMap();
-        return new ShardingContexts(buildTaskId(jobConfig, shardingItems, executionType), jobConfig.getJobName(), jobConfig.getShardingTotalCount(),
-                jobConfig.getJobParameter(), getAssignedShardingItemParameterMap(shardingItems, shardingItemParameterMap));
+        result.setFencingToken(ShardingService.readFencingToken(jobNodeStorage));
+        return result;
     }
     
     private String buildTaskId(final JobConfiguration jobConfig, final List<Integer> shardingItems, final ExecutionType executionType) {
