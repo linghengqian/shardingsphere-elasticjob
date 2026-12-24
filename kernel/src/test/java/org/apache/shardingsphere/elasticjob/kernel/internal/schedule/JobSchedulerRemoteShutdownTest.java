@@ -64,6 +64,8 @@ class JobSchedulerRemoteShutdownTest {
     void assertExecutorIsShuttingDownAfterSchedulerIsShutDownByOthers() {
         JobConfiguration jobConfig = JobConfiguration.newBuilder("remote_shutdown_job", 1).build();
         lenient().when(regCenter.get("/remote_shutdown_job/config")).thenReturn(YamlEngine.marshal(JobConfigurationPOJO.fromJobConfiguration(jobConfig)));
+        // The server status is written by compare-and-set, which succeeds unless a test stubs a conflict.
+        lenient().when(regCenter.compareAndSet(anyString(), any(), any())).thenReturn(true);
         JobScheduler jobScheduler = new JobScheduler(regCenter, fooJob, jobConfig);
         ElasticJobExecutor jobExecutor = (ElasticJobExecutor) ReflectionUtils.getFieldValue(jobScheduler, "jobExecutor");
         // A sharding item which is still executing when the scheduler is shut down by others must not reset the running state of a job of the same name
