@@ -41,6 +41,7 @@
             </activation>
             <modules>
                 <module>native</module>
+                <module>native-http</module>
             </modules>
         </profile>
     </profiles>
