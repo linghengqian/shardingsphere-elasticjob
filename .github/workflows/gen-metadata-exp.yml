@@ -1,0 +1,37 @@
+name: GenerateMetadataExperiment
+
+on:
+  push:
+    branches:
+      - 'ci/2837gen-*'
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up GraalVM CE 25.0.2
+        uses: graalvm/setup-graalvm@0426e2e191540e8514dff98dc52a5f5146a2a276  # v1.6.6
+        with:
+          java-version: '25.0.2'
+          distribution: 'graalvm-community'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate the reachability metadata, as the docs describe it
+        run: ./mvnw -PgenerateMetadata -e -T1C -B clean test native:metadata-copy 2>&1 | tee generate.log
+      - name: Collect the result
+        if: always()
+        run: |
+          mkdir -p result
+          git status --porcelain > result/status.txt || true
+          git diff --stat > result/diffstat.txt || true
+          git diff > result/generated.diff || true
+          cp -r reachability-metadata/src/main/resources/META-INF/native-image/org.apache.shardingsphere.elasticjob/generated-reachability-metadata result/generated-reachability-metadata || true
+          tail -n 120 generate.log > result/generate-tail.log || true
+          grep -E 'native:|merge-agent-files|metadata-copy|Reactor Summary|BUILD|ERROR' generate.log | head -200 > result/generate-key-lines.log || true
+          cat result/status.txt result/diffstat.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: generate-result
+          path: result
