@@ -18,7 +18,14 @@ public final class ChaosRegistryCenter {
     
     private static volatile long start = System.nanoTime();
     
+    private static volatile CoordinatorRegistryCenter unwrapped;
+    
+    public static CoordinatorRegistryCenter unwrap() {
+        return unwrapped;
+    }
+    
     public static CoordinatorRegistryCenter wrap(final CoordinatorRegistryCenter real) {
+        unwrapped = real;
         return (CoordinatorRegistryCenter) Proxy.newProxyInstance(CoordinatorRegistryCenter.class.getClassLoader(), new Class<?>[]{CoordinatorRegistryCenter.class}, (proxy, method, args) -> {
             String thread = Thread.currentThread().getName();
             boolean product = !"main".equals(thread);

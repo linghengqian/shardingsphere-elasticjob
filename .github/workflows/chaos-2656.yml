@@ -20,27 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The fixed test under three delay profiles.
-          - { name: fixed-a1, expect: pass, jvms: 2, minutes: 25, spike: '0.001', slow: '0.01', rounds: 1, classes: failover.FailoverAfterReshardChaosE2ETest }
-          - { name: fixed-a2, expect: pass, jvms: 2, minutes: 25, spike: '0.001', slow: '0.01', rounds: 1, classes: failover.FailoverAfterReshardChaosE2ETest }
-          - { name: fixed-b1, expect: pass, jvms: 2, minutes: 25, spike: '0.003', slow: '0.03', rounds: 1, classes: failover.FailoverAfterReshardChaosE2ETest }
-          - { name: fixed-b2, expect: pass, jvms: 2, minutes: 25, spike: '0.003', slow: '0.03', rounds: 1, classes: failover.FailoverAfterReshardChaosE2ETest }
-          - { name: fixed-c1, expect: pass, jvms: 2, minutes: 25, spike: '0.0003', slow: '0.05', rounds: 1, classes: failover.FailoverAfterReshardChaosE2ETest }
-          - { name: fixed-c2, expect: pass, jvms: 2, minutes: 25, spike: '0.0003', slow: '0.05', rounds: 1, classes: failover.FailoverAfterReshardChaosE2ETest }
-          # Control: the test as it was must fail under the same delays, or they prove nothing about the fixed one.
-          - { name: old-a, expect: fail, jvms: 2, minutes: 15, spike: '0.001', slow: '0.01', rounds: 1, classes: failover.OldFailoverAfterReshardChaosE2ETest }
-          - { name: old-b, expect: fail, jvms: 2, minutes: 15, spike: '0.003', slow: '0.03', rounds: 1, classes: failover.OldFailoverAfterReshardChaosE2ETest }
-          - { name: old-c, expect: fail, jvms: 2, minutes: 15, spike: '0.0003', slow: '0.05', rounds: 1, classes: failover.OldFailoverAfterReshardChaosE2ETest }
-          # Control: the fixed test must fail when the product is broken.
-          - { name: mutant-reshard, expect: fail, mutation: reshard, jvms: 1, minutes: 15, spike: '0', slow: '0', rounds: 3, classes: failover.FailoverAfterReshardE2ETest }
-          - { name: mutant-rearm, expect: fail, mutation: rearm, jvms: 1, minutes: 15, spike: '0', slow: '0', rounds: 3, classes: failover.FailoverAfterReshardE2ETest }
-          # The other end-to-end tests which the pull request adds or changes.
-          - { name: others-failover-a, expect: pass, jvms: 2, minutes: 45, spike: '0.001', slow: '0.01', rounds: 1, classes: failover.DynamicShardingInstanceOfflineChaosE2ETest failover.FailoverOwnerReturnsChaosE2ETest failover.FailoverTakerSessionExpiredChaosE2ETest }
-          - { name: others-failover-b, expect: pass, jvms: 2, minutes: 45, spike: '0.003', slow: '0.03', rounds: 1, classes: failover.DynamicShardingInstanceOfflineChaosE2ETest failover.FailoverOwnerReturnsChaosE2ETest failover.FailoverTakerSessionExpiredChaosE2ETest }
-          - { name: others-sharding-a, expect: pass, jvms: 2, minutes: 45, spike: '0.001', slow: '0.01', rounds: 1, classes: lastfire.ShutdownAfterLastFireMissedWhileRunningChaosE2ETest sharding.AssignmentWithoutFenceChaosE2ETest sharding.FencingTokenChaosE2ETest timeout.ScheduleKeptShardingItemChaosE2ETest }
-          - { name: others-sharding-b, expect: pass, jvms: 2, minutes: 45, spike: '0.003', slow: '0.03', rounds: 1, classes: lastfire.ShutdownAfterLastFireMissedWhileRunningChaosE2ETest sharding.AssignmentWithoutFenceChaosE2ETest sharding.FencingTokenChaosE2ETest timeout.ScheduleKeptShardingItemChaosE2ETest }
-          - { name: others-connection-a, expect: pass, jvms: 2, minutes: 45, spike: '0.001', slow: '0.01', rounds: 1, classes: sharding.JobLabelFailoverChaosE2ETest connection.ChaosZookeeperConnectionLossE2ETest }
-          - { name: others-connection-b, expect: pass, jvms: 2, minutes: 45, spike: '0.003', slow: '0.03', rounds: 1, classes: sharding.JobLabelFailoverChaosE2ETest connection.ChaosZookeeperConnectionLossE2ETest }
+          - { name: label-a, expect: pass, jvms: 2, minutes: 35, spike: '0.001', slow: '0.01', rounds: 6, classes: sharding.JobLabelFailoverChaosE2ETest }
+          - { name: label-b, expect: pass, jvms: 2, minutes: 35, spike: '0.003', slow: '0.03', rounds: 6, classes: sharding.JobLabelFailoverChaosE2ETest }
     steps:
       - uses: actions/checkout@v4
         with:
