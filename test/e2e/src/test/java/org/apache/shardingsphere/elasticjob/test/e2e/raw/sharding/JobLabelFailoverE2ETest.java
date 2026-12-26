@@ -87,6 +87,9 @@ class JobLabelFailoverE2ETest extends BaseJobInstanceE2ETest {
     // The job instance blocks while it executes the sharding item, so that it still executes it when it crashes.
     private void startExecutionOfBlockingJobInstance() throws IOException {
         startJobInstance("gray-1", "gray", true);
+        // The leader marks the job as needing sharding once the registry center has notified it of the job instances. A job instance which handles the trigger before that
+        // finds no sharding item of its own, and the cron expression does not fire.
+        awaitUntil("the job is to be sharded", () -> getRegistryCenter().isExisted(getJobPath("leader/sharding/necessary")));
         triggerJob();
         awaitUntil("'gray-1' is executing the sharding item", () -> getRegistryCenter().isExisted(getJobPath("sharding/0/running")) && getExecutedInstanceNames().contains("gray-1"));
     }
