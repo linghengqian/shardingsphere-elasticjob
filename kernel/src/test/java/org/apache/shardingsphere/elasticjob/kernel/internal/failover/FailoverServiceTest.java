@@ -268,6 +268,7 @@ class FailoverServiceTest {
         // The claim of the other instance has written its failover node, and has not written the failovering node.
         when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failover")).thenReturn("127.0.0.2@-@0");
         when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failovering")).thenReturn("127.0.0.1@-@0");
+        lenient().when(configService.load(false)).thenReturn(JobConfiguration.newBuilder("test_job", 3).failover(true).build());
         failoverService.rearmFailoverItemIfOwned(0, "127.0.0.1@-@0");
         verify(jobNodeStorage, never()).createJobNodeIfNeeded("leader/failover/items/0");
     }
