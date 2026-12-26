@@ -19,6 +19,7 @@ package org.apache.shardingsphere.elasticjob.test.e2e.raw.timeout;
 
 import org.apache.shardingsphere.elasticjob.api.JobConfiguration;
 import org.apache.shardingsphere.elasticjob.kernel.internal.schedule.JobRegistry;
+import org.apache.shardingsphere.elasticjob.lifecycle.internal.operate.JobOperateAPIImpl;
 import org.apache.shardingsphere.elasticjob.test.e2e.raw.BaseE2ETest;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
@@ -44,10 +45,10 @@ class ScheduleKeptShardingItemE2ETest extends BaseE2ETest {
     @Test
     void assertTimedOutShardingItemIsNotRunAgainWhileItsThreadRuns() {
         IgnoreInterruptionOnceJob job = (IgnoreInterruptionOnceJob) getElasticJob();
-        // The listeners mark the job as needing sharding once the registry center has notified them of the job instance. A trigger which runs before that finds no sharding
-        // item to run, and the schedule does not fire while the test runs, so the test waits for the mark before it triggers the job.
-        Awaitility.await().atMost(30L, TimeUnit.SECONDS).until(() -> getRegistryCenter().isExisted(getShardingNecessaryNode()));
-        triggerJob();
+        // A trigger through the registry center is handled after the notifications of the start of the job, which mark the job as needing sharding. A sharding which a late
+        // notification asks for would wait for the sharding item which times out below. The later triggers are made on the scheduler, as a trigger through the registry center
+        // is ignored while the job is running.
+        new JobOperateAPIImpl(getRegistryCenter()).trigger(getJobName());
         Awaitility.await().atMost(30L, TimeUnit.SECONDS).until(() -> 1 == job.getExecutionCount());
         // The execution times out and interrupts its thread, which ignores the interruption and goes on executing the sharding item.
         Awaitility.await().atMost(30L, TimeUnit.SECONDS).until(job::isInterrupted);
@@ -67,10 +68,6 @@ class ScheduleKeptShardingItemE2ETest extends BaseE2ETest {
     
     private void triggerJob() {
         JobRegistry.getInstance().getJobScheduleController(getJobName()).triggerJob();
-    }
-    
-    private String getShardingNecessaryNode() {
-        return "/" + getJobName() + "/leader/sharding/necessary";
     }
     
     private String getRunningNode() {
