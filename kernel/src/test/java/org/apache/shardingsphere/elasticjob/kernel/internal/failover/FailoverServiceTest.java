@@ -236,15 +236,48 @@ class FailoverServiceTest {
     
     @Test
     void assertRearmFailoverItemIfOwnedSkipsItemTakenOverByOtherInstance() {
+        runLeaderCallbacksInline();
         when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failover")).thenReturn("127.0.0.2@-@0");
+        when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failovering")).thenReturn("127.0.0.2@-@0");
         failoverService.rearmFailoverItemIfOwned(0, "127.0.0.1@-@0");
         verify(jobNodeStorage, never()).createJobNodeIfNeeded("leader/failover/items/0");
     }
     
     @Test
-    void assertRearmFailoverItemIfOwnedSkipsFailoverNodeExpiredWithSession() {
-        // The failover node is ephemeral to the session of the job instance, so once the session has expired the item is left to the reconcile of the job.
+    void assertRearmFailoverItemIfOwnedHandsBackItemWhoseFailoverNodeHasExpiredWithSession() {
+        runLeaderCallbacksInline();
         when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failover")).thenReturn(null);
+        when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failovering")).thenReturn("127.0.0.1@-@0");
+        when(configService.load(false)).thenReturn(JobConfiguration.newBuilder("test_job", 3).failover(true).build());
+        failoverService.rearmFailoverItemIfOwned(0, "127.0.0.1@-@0");
+        verify(jobNodeStorage).createJobNodeIfNeeded("leader/failover/items/0");
+    }
+    
+    @Test
+    void assertRearmFailoverItemIfOwnedSkipsItemClaimedByOtherInstanceSinceSessionExpired() {
+        runLeaderCallbacksInline();
+        when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failover")).thenReturn(null);
+        when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failovering")).thenReturn("127.0.0.2@-@0");
+        failoverService.rearmFailoverItemIfOwned(0, "127.0.0.1@-@0");
+        verify(jobNodeStorage, never()).createJobNodeIfNeeded("leader/failover/items/0");
+    }
+    
+    @Test
+    void assertRearmFailoverItemIfOwnedSkipsExpiredFailoverNodeOfRemovedJob() {
+        runLeaderCallbacksInline();
+        when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failover")).thenReturn(null);
+        when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failovering")).thenReturn("127.0.0.1@-@0");
+        when(configService.load(false)).thenThrow(new JobConfigurationException("JobConfiguration was not found. It maybe has been removed."));
+        failoverService.rearmFailoverItemIfOwned(0, "127.0.0.1@-@0");
+        verify(jobNodeStorage, never()).createJobNodeIfNeeded("leader/failover/items/0");
+    }
+    
+    @Test
+    void assertRearmFailoverItemIfOwnedSkipsExpiredFailoverNodeWhenFailoverIsDisabled() {
+        runLeaderCallbacksInline();
+        when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failover")).thenReturn(null);
+        when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failovering")).thenReturn("127.0.0.1@-@0");
+        when(configService.load(false)).thenReturn(JobConfiguration.newBuilder("test_job", 3).build());
         failoverService.rearmFailoverItemIfOwned(0, "127.0.0.1@-@0");
         verify(jobNodeStorage, never()).createJobNodeIfNeeded("leader/failover/items/0");
     }

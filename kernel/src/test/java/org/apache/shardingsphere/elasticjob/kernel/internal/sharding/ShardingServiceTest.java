@@ -509,6 +509,7 @@ class ShardingServiceTest {
     
     @Test
     void assertTakeBackShardingItemsWhoseFencesNameOtherJobInstances() {
+        when(configService.load(true)).thenReturn(JobConfiguration.newBuilder("test_job", 3).cron("0/1 * * * * ?").failover(true).build());
         fences.put("sharding/0/fence", "3:127.0.0.2@-@0");
         fences.put("sharding/1/fence", "3:127.0.0.1@-@0");
         when(jobNodeStorage.getJobNodeDataDirectly(ShardingNode.FENCING_TOKEN)).thenReturn("3");
@@ -523,6 +524,7 @@ class ShardingServiceTest {
     
     @Test
     void assertTakeBackShardingItemsLeavesShardingItemWhichIsNotAbandoned() {
+        when(configService.load(true)).thenReturn(JobConfiguration.newBuilder("test_job", 3).cron("0/1 * * * * ?").failover(true).build());
         fences.put("sharding/0/fence", "3:127.0.0.2@-@0");
         when(jobNodeStorage.isJobNodeExisted("leader/sharding/necessary")).thenReturn(true, false);
         when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/instance")).thenReturn("127.0.0.2@-@0", "127.0.0.1@-@0");
@@ -545,6 +547,7 @@ class ShardingServiceTest {
     
     @Test
     void assertTakeBackShardingItemsSkipsShardingItemWhoseFenceIsWrittenMeanwhile() {
+        when(configService.load(true)).thenReturn(JobConfiguration.newBuilder("test_job", 3).cron("0/1 * * * * ?").failover(true).build());
         fences.put("sharding/0/fence", "3:127.0.0.2@-@0");
         when(jobNodeStorage.getJobNodeDataDirectly(ShardingNode.FENCING_TOKEN)).thenReturn("3");
         when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/instance")).thenReturn("127.0.0.1@-@0");
@@ -833,7 +836,7 @@ class ShardingServiceTest {
         when(jobNodeStorage.isJobNodeExisted("leader/sharding/necessary")).thenReturn(true);
         lenient().when(jobNodeStorage.isJobNodeExisted("sharding/1/failover")).thenReturn(true);
         when(leaderService.isLeaderUntilBlock()).thenReturn(true);
-        when(configService.load(false)).thenReturn(JobConfiguration.newBuilder("test_job", 2).cron("0/1 * * * * ?").monitorExecution(false).build());
+        when(configService.load(false)).thenReturn(JobConfiguration.newBuilder("test_job", 2).cron("0/1 * * * * ?").monitorExecution(false).failover(true).build());
         when(jobNodeStorage.getJobNodeChildrenKeys(ShardingNode.ROOT)).thenReturn(Arrays.asList("0", "1"));
         when(jobNodeStorage.executeInTransactionStrict(any(List.class))).thenReturn(true);
         fences.put("sharding/1/fence", "3:127.0.0.2@-@0");

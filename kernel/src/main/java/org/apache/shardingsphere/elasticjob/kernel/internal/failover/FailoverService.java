@@ -198,8 +198,9 @@ public final class FailoverService {
      * Hand the failover of a fenced sharding item back to the failover items, so that its next failover takes it over on any available instance.
      *
      * <p>
-     * Nothing is done unless the failover node still names the job instance, as otherwise another instance has taken the failover over, or the session of the job
-     * instance has expired. The failover is handed back whatever the fence of the sharding item names, as a sharding or the rotation which has assigned the item
+     * Nothing is done if another instance has taken the failover over. The failover node expires with the session of the job instance, so the failover is then
+     * handed back as long as the failovering node still names the job instance and failover is enabled, as no other job instance has claimed the sharding item.
+     * The failover is handed back whatever the fence of the sharding item names, as a sharding or the rotation which has assigned the item
      * meanwhile does not run the execution which is failed over. The failover nodes of the job instance are removed, so that the failover no longer depends on the
      * session of the job instance, which the failover node is ephemeral to.
      * </p>
@@ -208,8 +209,27 @@ public final class FailoverService {
      * @param jobInstanceId job instance which ran the fenced execution, or null if it was not registered when the execution began
      */
     public void rearmFailoverItemIfOwned(final int item, final String jobInstanceId) {
-        if (null != jobInstanceId && jobInstanceId.equals(getFailoverInstance(item))) {
+        if (null == jobInstanceId) {
+            return;
+        }
+        if (jobInstanceId.equals(getFailoverInstance(item))) {
             handBackFailover(item, jobInstanceId);
+            return;
+        }
+        jobNodeStorage.executeInLeader(FailoverNode.LATCH, () -> {
+            if (jobInstanceId.equals(jobNodeStorage.getJobNodeDataDirectly(FailoverNode.getExecutingFailoverNode(item))) && null == getFailoverInstance(item)
+                    && isFailoverEnabled()) {
+                handBackFailover(item, jobInstanceId);
+            }
+        });
+    }
+    
+    private boolean isFailoverEnabled() {
+        try {
+            return configService.load(false).isFailover();
+        } catch (final JobConfigurationException ignored) {
+            // The job configuration has been removed, so there is nothing to fail over.
+            return false;
         }
     }
     

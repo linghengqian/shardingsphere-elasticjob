@@ -308,7 +308,9 @@ public final class ShardingService {
         int shardingTotalCount = jobConfig.getShardingTotalCount();
         JobShardingStrategy jobShardingStrategy = TypedSPILoader.getService(JobShardingStrategy.class, jobConfig.getJobShardingStrategyType());
         Map<JobInstance, List<Integer>> shardingResults = jobShardingStrategy.sharding(eligibleJobInstances, jobName, shardingTotalCount);
-        Map<Integer, String> result = replaceFences(shardingTotalCount, shardingResults, getFailingOverItems(shardingTotalCount));
+        // With failover disabled nothing runs a failover, so a failover node which is left behind does not keep a fence.
+        Set<Integer> failingOverItems = jobConfig.isFailover() ? getFailingOverItems(shardingTotalCount) : Collections.emptySet();
+        Map<Integer, String> result = replaceFences(shardingTotalCount, shardingResults, failingOverItems);
         if (null == result) {
             setReshardingFlagDirectly();
             return null;
@@ -324,6 +326,12 @@ public final class ShardingService {
             return null;
         }
         return result;
+    }
+    
+    // A failover claim writes the fence of a flagged sharding item before its failover node, and removes the flag last. A sharding item whose fence a claim has written
+    // since it was read keeps it, the same as a sharding item which is being failed over, rather than leaving the whole sharding to the next fire.
+    private boolean isClaimedByFailover(final int item) {
+        return jobNodeStorage.isJobNodeExisted(FailoverNode.getItemsNode(item)) || jobNodeStorage.isJobNodeExisted(FailoverNode.getExecutionFailoverNode(item));
     }
     
     // A sharding item which a job instance is failing over keeps its fence, as a new one would fence the execution of the failover.
@@ -362,11 +370,12 @@ public final class ShardingService {
         Map<Integer, String> result = new TreeMap<>();
         for (Entry<Integer, String> entry : newJobInstanceIds.entrySet()) {
             String fence = ItemFence.format(fencingToken, entry.getValue());
-            if (!jobNodeStorage.compareAndSetJobNode(ShardingNode.getFenceNode(entry.getKey()), currentFences.get(entry.getKey()), fence, false)) {
+            if (jobNodeStorage.compareAndSetJobNode(ShardingNode.getFenceNode(entry.getKey()), currentFences.get(entry.getKey()), fence, false)) {
+                result.put(entry.getKey(), fence);
+            } else if (!isClaimedByFailover(entry.getKey())) {
                 log.warn("Job '{}' is not sharded now, as the fence of sharding item '{}' has been written since it was read. It is sharded again at its next fire.", jobName, entry.getKey());
                 return null;
             }
-            result.put(entry.getKey(), fence);
         }
         return result;
     }
@@ -729,8 +738,13 @@ public final class ShardingService {
     // failover node, after it has replaced the fence, so without the flag its failover node is there until the failover is complete.
     private boolean isAbandoned(final int item, final String jobInstanceId) {
         return !isNeedSharding() && jobInstanceId.equals(jobNodeStorage.getJobNodeDataDirectly(ShardingNode.getInstanceNode(item))) && !isFenceLeftBehind(item)
-                && !jobNodeStorage.isJobNodeExisted(FailoverNode.getItemsNode(item)) && !jobNodeStorage.isJobNodeExisted(FailoverNode.getExecutionFailoverNode(item))
-                && !executionService.hasRunningItems(Collections.singletonList(item));
+                && !isFailoverPending(item) && !executionService.hasRunningItems(Collections.singletonList(item));
+    }
+    
+    // With failover disabled no job instance claims a flagged item or runs a failover, so the nodes which are left behind do not keep the item from its owner.
+    private boolean isFailoverPending(final int item) {
+        return configService.load(true).isFailover()
+                && (jobNodeStorage.isJobNodeExisted(FailoverNode.getItemsNode(item)) || jobNodeStorage.isJobNodeExisted(FailoverNode.getExecutionFailoverNode(item)));
     }
     
     /**

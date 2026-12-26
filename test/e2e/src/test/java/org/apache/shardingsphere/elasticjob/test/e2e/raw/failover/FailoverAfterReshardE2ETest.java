@@ -93,6 +93,20 @@ class FailoverAfterReshardE2ETest extends BaseE2ETest {
         assertTrue(getRegistryCenter().get(getJobPath(fencePath())).endsWith(":" + localInstanceId), "The fence does not name the owner of the item.");
     }
     
+    // The item of an instance which has crashed is flagged, and no job instance has claimed it yet. The reshard assigns it to the local instance and keeps the flag,
+    // so that the failover of the item runs after the execution which the reshard has given it to.
+    @Test
+    void assertReshardKeepsFailoverFlagOfCrashedItem() {
+        final ExecutionRecordingJob job = (ExecutionRecordingJob) getElasticJob();
+        assertEquals(Arrays.asList("0 READY", "1 READY"), triggerAndAwaitExecutions(job));
+        getRegistryCenter().update(getJobPath(instancePath()), OWNER_INSTANCE_ID);
+        getRegistryCenter().persist(getJobPath("leader/failover/items/" + ITEM), "");
+        getRegistryCenter().persist(getJobPath(NECESSARY_NODE), "");
+        int marker = job.size();
+        new JobOperateAPIImpl(getRegistryCenter()).trigger(getJobName());
+        assertEquals(Arrays.asList("0 READY", "1 FAILOVER", "1 READY"), awaitExecutions(job, marker, 3));
+    }
+    
     private List<String> triggerAndAwaitExecutions(final ExecutionRecordingJob job) {
         int marker = job.size();
         new JobOperateAPIImpl(getRegistryCenter()).trigger(getJobName());
