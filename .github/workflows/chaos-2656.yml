@@ -1,0 +1,61 @@
+name: Chaos 2656
+
+on:
+  push:
+    branches:
+      - 'ci/chaos-2656**'
+
+permissions:
+  contents: read
+
+env:
+  E2E: org.apache.shardingsphere.elasticjob.test.e2e.raw
+
+jobs:
+  chaos:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: kept-a, expect: pass, jvms: 2, minutes: 35, spike: '0.001', slow: '0.01', rounds: 1, classes: timeout.LongScheduleKeptShardingItemChaosE2ETest }
+          - { name: kept-b, expect: pass, jvms: 2, minutes: 35, spike: '0.003', slow: '0.03', rounds: 1, classes: timeout.LongScheduleKeptShardingItemChaosE2ETest }
+          - { name: kept-c, expect: pass, jvms: 2, minutes: 35, spike: '0.0003', slow: '0.05', rounds: 1, classes: timeout.LongScheduleKeptShardingItemChaosE2ETest }
+          - { name: fencing-a, expect: pass, jvms: 2, minutes: 25, spike: '0.001', slow: '0.01', rounds: 1, classes: sharding.LongFencingTokenChaosE2ETest }
+          - { name: fencing-b, expect: pass, jvms: 2, minutes: 25, spike: '0.003', slow: '0.03', rounds: 1, classes: sharding.LongFencingTokenChaosE2ETest }
+          - { name: fencing-c, expect: pass, jvms: 2, minutes: 25, spike: '0.0003', slow: '0.05', rounds: 1, classes: sharding.LongFencingTokenChaosE2ETest }
+          - { name: lastfire-a, expect: pass, jvms: 2, minutes: 25, spike: '0.001', slow: '0.01', rounds: 1, classes: lastfire.LongShutdownAfterLastFireMissedWhileRunningChaosE2ETest }
+          - { name: lastfire-b, expect: pass, jvms: 2, minutes: 25, spike: '0.003', slow: '0.03', rounds: 1, classes: lastfire.LongShutdownAfterLastFireMissedWhileRunningChaosE2ETest }
+          - { name: lastfire-c, expect: pass, jvms: 2, minutes: 25, spike: '0.0003', slow: '0.05', rounds: 1, classes: lastfire.LongShutdownAfterLastFireMissedWhileRunningChaosE2ETest }
+          - { name: old-kept-a, expect: fail, jvms: 2, minutes: 20, spike: '0.001', slow: '0.01', rounds: 1, classes: timeout.OldScheduleKeptShardingItemChaosE2ETest }
+          - { name: old-kept-b, expect: fail, jvms: 2, minutes: 20, spike: '0.003', slow: '0.03', rounds: 1, classes: timeout.OldScheduleKeptShardingItemChaosE2ETest }
+          - { name: old-fencing-a, expect: fail, jvms: 2, minutes: 20, spike: '0.001', slow: '0.01', rounds: 1, classes: sharding.OldFencingTokenChaosE2ETest }
+          - { name: old-fencing-b, expect: fail, jvms: 2, minutes: 20, spike: '0.003', slow: '0.03', rounds: 1, classes: sharding.OldFencingTokenChaosE2ETest }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: 17
+          cache: maven
+      - name: Break the product
+        if: matrix.mutation != ''
+        run: bash ci-chaos/mutate.sh ${{ matrix.mutation }}
+      - name: Build
+        run: |
+          ./mvnw -B -ntp -q -Dmaven.test.skip=true -Dmaven.javadoc.skip=true -pl test/e2e -am install
+          ./mvnw -B -ntp -q -pl test/e2e test-compile
+      - name: Run
+        run: |
+          classes=()
+          for each in ${{ matrix.classes }}; do classes+=("$E2E.$each"); done
+          bash ci-chaos/run.sh ${{ matrix.expect }} ${{ matrix.jvms }} ${{ matrix.minutes }} ${{ matrix.spike }} ${{ matrix.slow }} ${{ matrix.rounds }} "${classes[@]}"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: ci-chaos/logs
