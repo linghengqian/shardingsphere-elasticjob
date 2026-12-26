@@ -263,6 +263,16 @@ class FailoverServiceTest {
     }
     
     @Test
+    void assertRearmFailoverItemIfOwnedSkipsItemWhoseFailoverNodeNamesOtherInstance() {
+        runLeaderCallbacksInline();
+        // The claim of the other instance has written its failover node, and has not written the failovering node.
+        when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failover")).thenReturn("127.0.0.2@-@0");
+        when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failovering")).thenReturn("127.0.0.1@-@0");
+        failoverService.rearmFailoverItemIfOwned(0, "127.0.0.1@-@0");
+        verify(jobNodeStorage, never()).createJobNodeIfNeeded("leader/failover/items/0");
+    }
+    
+    @Test
     void assertRearmFailoverItemIfOwnedSkipsExpiredFailoverNodeOfRemovedJob() {
         runLeaderCallbacksInline();
         when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/failover")).thenReturn(null);

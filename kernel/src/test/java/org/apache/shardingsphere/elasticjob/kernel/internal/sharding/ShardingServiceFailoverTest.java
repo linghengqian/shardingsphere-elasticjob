@@ -77,8 +77,8 @@ class ShardingServiceFailoverTest {
         ReflectionUtils.setFieldValue(shardingService, "executionService", executionService);
         ReflectionUtils.setFieldValue(shardingService, "instanceService", instanceService);
         JobRegistry.getInstance().addJobInstance("test_job", new JobInstance("127.0.0.1@-@0", null, "127.0.0.1"));
-        when(instanceService.getAvailableJobInstances()).thenReturn(Collections.singletonList(new JobInstance("127.0.0.1@-@0")));
-        when(leaderService.isLeaderUntilBlock()).thenReturn(true);
+        lenient().when(instanceService.getAvailableJobInstances()).thenReturn(Collections.singletonList(new JobInstance("127.0.0.1@-@0")));
+        lenient().when(leaderService.isLeaderUntilBlock()).thenReturn(true);
         lenient().when(jobNodeStorage.isJobNodeExisted(anyString())).thenAnswer(invocation -> "leader/sharding/necessary".equals(invocation.getArgument(0)));
         lenient().when(jobNodeStorage.compareAndSetJobNode(anyString(), any(), any(), eq(false))).thenReturn(true);
         lenient().when(jobNodeStorage.compareAndSetJobNode(argThat(node -> null != node && node.endsWith("/fence")), any(), anyString(), eq(false))).thenAnswer(invocation -> {
@@ -93,7 +93,7 @@ class ShardingServiceFailoverTest {
             String fence = fences.get(key.replace("/instance", "/fence"));
             return null == fence ? null : ItemFence.parse(fence).getJobInstanceId();
         });
-        when(jobNodeStorage.executeInTransactionStrict(any(List.class))).thenReturn(true);
+        lenient().when(jobNodeStorage.executeInTransactionStrict(any(List.class))).thenReturn(true);
     }
     
     @Test
@@ -115,5 +115,18 @@ class ShardingServiceFailoverTest {
         assertThat(fences.get("sharding/2/fence"), is("1:127.0.0.1@-@0"));
         verify(jobNodeStorage).executeInTransactionStrict(any(List.class));
         verify(jobNodeStorage, never()).createJobNodeIfNeeded("leader/sharding/necessary");
+    }
+    
+    @Test
+    void assertTakeBackShardingItemsTakesItemWithLeftOverFailoverNodesWhenFailoverIsDisabled() {
+        when(configService.load(true)).thenReturn(JobConfiguration.newBuilder("test_job", 1).cron("0/1 * * * * ?").build());
+        fences.put("sharding/0/fence", "3:127.0.0.2@-@0");
+        lenient().when(jobNodeStorage.isJobNodeExisted(anyString())).thenReturn(false);
+        lenient().when(jobNodeStorage.isJobNodeExisted("leader/failover/items/0")).thenReturn(true);
+        lenient().when(jobNodeStorage.isJobNodeExisted("sharding/0/failover")).thenReturn(true);
+        lenient().when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/instance")).thenReturn("127.0.0.1@-@0");
+        lenient().when(jobNodeStorage.getJobNodeDataDirectly("sharding/0/instance/fenced")).thenReturn("3");
+        lenient().when(jobNodeStorage.getJobNodeDataDirectly("next-job-instance-ip")).thenReturn(null);
+        assertThat(shardingService.takeBackShardingItems(Collections.singletonList(0), "127.0.0.1@-@0"), is(Collections.singletonMap(0, "1:127.0.0.1@-@0")));
     }
 }
