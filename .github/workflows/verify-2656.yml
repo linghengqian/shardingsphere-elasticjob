@@ -1,0 +1,60 @@
+name: Verify 2656
+
+on:
+  push:
+    branches:
+      - 'ci/verify-2656**'
+
+permissions:
+  contents: read
+
+env:
+  HEAD_SHA: 8408f2a125cb2cdc7067309954486d17e2168a45
+  BASE: 5b5912ba0
+
+jobs:
+  verify:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: unit, kind: unit, run: "bash $CI_R/triage-2026-12/bin/chains/chain-2656-unit.sh" }
+          - { name: final, kind: final, run: "bash $CI_R/triage-2026-12/bin/chains/chain-2656-final.sh" }
+          - { name: mutate-fence-token-1, kind: mutate, only: "M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11", run: "bash $CI_R/triage-2026-12/bin/chains/mutate-fence-token.sh" }
+          - { name: mutate-fence-token-2, kind: mutate, only: "M12 M13 M14 M15 M16 M17 M18 M19 M20 M21 M22 M23", run: "bash $CI_R/triage-2026-12/bin/chains/mutate-fence-token.sh" }
+          - { name: mutate-fence-token-3, kind: mutate, only: "M24 M25 M26 M27 M28 M29 M30 M31 M32 M33 M34 M35", run: "bash $CI_R/triage-2026-12/bin/chains/mutate-fence-token.sh" }
+          - { name: mutate-fence-token-4, kind: mutate, only: "M36 M37 M38 M39 M40 M41 M42 M43 M44 M45 M46 M47", run: "bash $CI_R/triage-2026-12/bin/chains/mutate-fence-token.sh" }
+          - { name: mutate-fence-token-5, kind: mutate, only: "M48 M49 M50 M51 M52 M53 M54 M55 M56 M57 M58", run: "bash $CI_R/triage-2026-12/bin/chains/mutate-fence-token.sh" }
+          - { name: mutate-fence-token-6, kind: mutate, only: "M59 M60 M61 M62 M63 M64 M65 M66 M67 M68 M69", run: "bash $CI_R/triage-2026-12/bin/chains/mutate-fence-token.sh" }
+          - { name: mutate-fence-token-7, kind: mutate, only: "M70 M71 M72 M73 M74 M75 M76", run: "bash $CI_R/triage-2026-12/bin/chains/mutate-fence-token.sh" }
+          - { name: mutate-running-node, kind: mutate, run: "bash $CI_R/triage-2026-12/bin/chains/mutate-running-node.sh" }
+          - { name: mutate-kept-e2e, kind: mutate, run: "bash $CI_R/triage-2026-12/bin/chains/mutate-kept-e2e.sh 0" }
+          - { name: mutate-review-fix, kind: mutate, run: "bash $CI_R/triage-2026-12/bin/chains/mutate-review-fix.sh" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: 17
+          cache: maven
+      - name: Prepare
+        run: |
+          echo "CI_R=$RUNNER_TEMP/r" >> "$GITHUB_ENV"
+          CI_R=$RUNNER_TEMP/r bash ci-verify/prepare.sh
+      - name: Run
+        env:
+          ONLY: ${{ matrix.only }}
+        run: |
+          ${{ matrix.run }} || true
+      - name: Check
+        run: python3 -I ci-verify/check.py ${{ matrix.kind }} "$CI_R"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ env.CI_R }}/scratch
