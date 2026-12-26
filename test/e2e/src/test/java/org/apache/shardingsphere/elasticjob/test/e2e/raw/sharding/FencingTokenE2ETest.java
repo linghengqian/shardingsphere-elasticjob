@@ -53,9 +53,11 @@ class FencingTokenE2ETest extends BaseE2ETest {
         FencingTokenRecordingJob job = (FencingTokenRecordingJob) getElasticJob();
         Awaitility.await().atMost(10L, TimeUnit.SECONDS).until(() -> job.getTokens(1).size() >= 2);
         changeShardingTotalCount(2);
-        Awaitility.await().atMost(20L, TimeUnit.SECONDS).until(() -> !job.getTokens(2).isEmpty());
+        // Only a new assignment gives the job a second sharding item. Until it is made, an execution may carry the new sharding total count already, with the sharding item
+        // and the token of the old assignment.
+        Awaitility.await().atMost(20L, TimeUnit.SECONDS).until(() -> !job.getTokensOfSecondItem().isEmpty());
         long maxTokenBeforeResharding = Collections.max(job.getTokens(1));
-        long minTokenAfterResharding = Collections.min(job.getTokens(2));
+        long minTokenAfterResharding = Collections.min(job.getTokensOfSecondItem());
         assertTrue(minTokenAfterResharding > maxTokenBeforeResharding,
                 String.format("The fencing token after resharding %d is not greater than %d before it", minTokenAfterResharding, maxTokenBeforeResharding));
     }
@@ -86,10 +88,19 @@ class FencingTokenE2ETest extends BaseE2ETest {
         
         private final Map<Integer, List<Long>> tokensByShardingTotalCount = new ConcurrentHashMap<>();
         
+        private final List<Long> tokensOfSecondItem = new CopyOnWriteArrayList<>();
+        
         @Override
         public void execute(final ShardingContext shardingContext) {
             tokensByShardingTotalCount.computeIfAbsent(shardingContext.getShardingTotalCount(), ignored -> new CopyOnWriteArrayList<>())
                     .add(shardingContext.getFencingToken());
+            if (1 == shardingContext.getShardingItem()) {
+                tokensOfSecondItem.add(shardingContext.getFencingToken());
+            }
+        }
+        
+        List<Long> getTokensOfSecondItem() {
+            return tokensOfSecondItem;
         }
         
         List<Long> getTokens(final int shardingTotalCount) {

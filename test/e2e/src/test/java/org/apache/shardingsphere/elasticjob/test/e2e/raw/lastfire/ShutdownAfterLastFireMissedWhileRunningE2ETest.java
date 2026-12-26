@@ -55,8 +55,7 @@ class ShutdownAfterLastFireMissedWhileRunningE2ETest extends BaseLastFireE2ETest
                 () -> String.format("The first execution started too late: the job is paused at %d, after the second fire time %d, so the second fire is not missed.",
                         pauseStartMillis, secondFireTimeMillis));
         ((ScheduleJobBootstrap) getJobBootstrap()).pause();
-        long lastFireTimePassed = System.currentTimeMillis() + 3000L;
-        Awaitility.await().atMost(10L, TimeUnit.SECONDS).until(() -> System.currentTimeMillis() > lastFireTimePassed);
+        Awaitility.await().atMost(20L, TimeUnit.SECONDS).until(() -> System.currentTimeMillis() > secondFireTimeMillis + 1000L);
         ((ScheduleJobBootstrap) getJobBootstrap()).resume();
         Awaitility.await().during(2L, TimeUnit.SECONDS).atMost(5L, TimeUnit.SECONDS).until(() -> !job.isInterrupted() && !JobRegistry.getInstance().isShutdown(getJobName()));
         job.releaseFirstExecution();

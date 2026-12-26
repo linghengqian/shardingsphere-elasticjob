@@ -49,13 +49,13 @@ final class OneShotCron {
     }
     
     /**
-     * Create a cron expression that fires twice, at the given time and two seconds later.
+     * Create a cron expression that fires twice, at the given time and ten seconds later.
      *
      * @param firstFireTime the first fire time
      * @return cron expression, or null if the second fire time is in another minute
      */
     static String createFiringTwice(final LocalDateTime firstFireTime) {
-        LocalDateTime secondFireTime = firstFireTime.plusSeconds(2L);
+        LocalDateTime secondFireTime = firstFireTime.plusSeconds(10L);
         if (firstFireTime.getMinute() != secondFireTime.getMinute()) {
             return null;
         }
