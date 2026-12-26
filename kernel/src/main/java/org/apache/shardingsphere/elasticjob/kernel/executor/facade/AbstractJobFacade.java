@@ -185,17 +185,35 @@ abstract class AbstractJobFacade implements JobFacade {
     
     @Override
     public boolean isItemAssignedTo(final int item, final String jobInstanceId) {
-        return jobInstanceId.equals(shardingService.getItemFence(item).getJobInstanceId());
+        JobInstance localJobInstance = JobRegistry.getInstance().getJobInstance(jobName);
+        String serverIp = null == localJobInstance ? null : localJobInstance.getServerIp();
+        return isHeldBy(item, shardingService.getItemFence(item), jobInstanceId, serverIp);
+    }
+    
+    // The fence names the job instance which has the sharding item, unless a version without fences has assigned the item since it was written. The token is read again then,
+    // as a sharding may have replaced the fence while the other nodes were read.
+    private boolean isHeldBy(final int item, final ItemFence fence, final String jobInstanceId, final String serverIp) {
+        return jobInstanceId.equals(fence.getJobInstanceId())
+                || shardingService.isAssignedWithoutFence(item, jobInstanceId, serverIp) && fence.getFencingToken() == shardingService.getItemFence(item).getFencingToken();
     }
     
     /**
-     * Get the fencing token of the job, which the sharding items carry from now on.
+     * Get the fencing tokens of sharding items, which the executions of the sharding items carry from now on.
      *
-     * @return fencing token
+     * <p>
+     * The token of a sharding item is the one of its latest assignment, which is read from the fence of the sharding item.
+     * </p>
+     *
+     * @param shardingItems sharding items
+     * @return fencing tokens of the sharding items, by sharding item
      */
     @Override
-    public long getFencingToken() {
-        return shardingService.getFencingToken();
+    public Map<Integer, Long> getFencingTokens(final Collection<Integer> shardingItems) {
+        Map<Integer, Long> result = new LinkedHashMap<>(shardingItems.size(), 1);
+        for (int each : shardingItems) {
+            result.put(each, shardingService.getItemFence(each).getFencingToken());
+        }
+        return result;
     }
     
     // The items have run, so their failover is completed even if the registry center fails the removal of their running nodes. A failure of the completion
@@ -303,13 +321,15 @@ abstract class AbstractJobFacade implements JobFacade {
         }
         Map<Integer, String> shardingItemParameters = shardingContexts.getShardingItemParameters();
         Map<Integer, String> readyItemParameters = new LinkedHashMap<>(shardingItemParameters.size(), 1);
+        Map<Integer, Long> readyFencingTokens = new LinkedHashMap<>(shardingItemParameters.size(), 1);
         for (int each : dependencyService.retainReadyShardingItems(shardingItemParameters.keySet())) {
             readyItemParameters.put(each, shardingItemParameters.get(each));
+            readyFencingTokens.put(each, shardingContexts.getFencingToken(each));
         }
         ShardingContexts result = new ShardingContexts(shardingContexts.getTaskId(), shardingContexts.getJobName(), shardingContexts.getShardingTotalCount(),
                 shardingContexts.getJobParameter(), readyItemParameters, shardingContexts.getJobEventSamplingCount());
-        // The sharding items which are left carry the fencing token of the sharding items they were taken from.
-        result.setFencingToken(shardingContexts.getFencingToken());
+        // The sharding items which are left carry the fencing tokens they had.
+        result.setFencingTokens(readyFencingTokens);
         return result;
     }
     
@@ -434,7 +454,7 @@ abstract class AbstractJobFacade implements JobFacade {
         }
         // The owner and the token are read in one step, so they belong to the same assignment.
         ItemFence fence = shardingService.getItemFence(shardingItem);
-        boolean fenced = !jobInstance.getJobInstanceId().equals(fence.getJobInstanceId()) || fence.getFencingToken() > fencingToken;
+        boolean fenced = fence.getFencingToken() > fencingToken || !isHeldBy(shardingItem, fence, jobInstance.getJobInstanceId(), jobInstance.getServerIp());
         // The connection may change while the fence is read, so the version is checked again after it, and a change in between fences the execution as well.
         return fenced || connectionVersion != getRegistryCenterConnectionVersion();
     }

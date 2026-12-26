@@ -29,11 +29,17 @@ public final class ShardingNode {
     
     public static final String NEXT_JOB_INSTANCE_IP = "next-job-instance-ip";
     
+    // The server IP which the rotation of this version has written to NEXT_JOB_INSTANCE_IP last, after the one which it replaces, separated by a comma, until the write is read
+    // back. A sharding does not touch it.
+    public static final String FENCED_NEXT_JOB_INSTANCE_IP = "fenced-next-job-instance-ip";
+    
     private static final String INSTANCE_APPENDIX = "instance";
     
     private static final String INSTANCE = ROOT + "/%s/" + INSTANCE_APPENDIX;
     
     private static final String FENCE = ROOT + "/%s/fence";
+    
+    private static final String FENCE_MARKER = INSTANCE + "/fenced";
     
     private static final String RUNNING_APPENDIX = "running";
     
@@ -79,6 +85,17 @@ public final class ShardingNode {
      */
     public static String getFenceNode(final int item) {
         return String.format(FENCE, item);
+    }
+    
+    /**
+     * Get the path of fence marker node, which is below the instance node of the sharding item. It tells that a version which writes fences has written the instance node.
+     * Its value is the fencing token of the sharding which has written it.
+     *
+     * @param item sharding item
+     * @return the path of fence marker node
+     */
+    public static String getFenceMarkerNode(final int item) {
+        return String.format(FENCE_MARKER, item);
     }
     
     /**

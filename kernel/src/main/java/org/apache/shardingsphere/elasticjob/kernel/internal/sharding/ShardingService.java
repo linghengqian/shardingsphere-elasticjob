@@ -17,6 +17,8 @@
 
 package org.apache.shardingsphere.elasticjob.kernel.internal.sharding;
 
+import com.google.common.base.Splitter;
+import com.google.common.base.Strings;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.shardingsphere.elasticjob.api.JobConfiguration;
 import org.apache.shardingsphere.elasticjob.kernel.infra.exception.JobConfigurationException;
@@ -43,12 +45,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -196,6 +200,8 @@ public final class ShardingService {
      * as the job servers which wait for the sharding to complete would otherwise wait for the next fire of the job.
      * The job servers which are waiting keep waiting until the leader server is done, so they do not run a sharding result which is outdated.
      * A job with static sharding does not shard again because of the job servers, and neither does a job server which has finished the last fire of the CRON expression and leaves.
+     * The leader server also shards again at once if the fences or the instance nodes it has written are not as it wrote them when it is done, because a failover has claimed
+     * a sharding item, the rotation has moved it, or a leader server which has lost the election while it sharded has written next to it.
      * The leader server shards at most three times in a row, and leaves the sharding flag for the next fire if the job still has not settled.
      * The job servers which are waiting then keep waiting for the sharding of the next fire, as they do whenever the sharding flag exists, but at most for the max wait time of the job configuration.
      * </p>
@@ -220,6 +226,9 @@ public final class ShardingService {
     // The sharding result removes the sharding flag, also the one which a job instance has set by going online or offline,
     // or which a change of the sharding total count or of the label has set, while the leader was sharding.
     // So the leader checks whether what the sharding is based on has changed since, and shards again at once if so, otherwise the change would be lost until the next one.
+    // It checks as well that the fences and the instance nodes which it has written are still as it wrote them. Another leader which has not noticed that it has lost the election may
+    // have written a sharding result at the same time, which removes the sharding flag too, and nothing else would make the job sharded again then. A failover which has claimed
+    // a sharding item has replaced its fence.
     // The job instances which wait for the sharding to complete wait for the sharding flag too, so setting it again and leaving the sharding to the next fire would make them wait for it.
     // The processing flag is kept until the leader knows that the sharding result is up to date, or has sharded three times, so that they do not run a sharding result which is outdated in between.
     // After the third time the sharding flag, which is set again, keeps them waiting.
@@ -256,16 +265,18 @@ public final class ShardingService {
                 // The processing flag is removed even if the registry center fails after it has applied the change which fills it.
                 processingToRemove = true;
                 jobNodeStorage.fillEphemeralJobNode(ShardingNode.PROCESSING, "");
-                if (!writeShardingResult(jobConfig, eligibleJobInstances)) {
+                Map<Integer, String> fences = writeShardingResult(jobConfig, eligibleJobInstances);
+                if (null == fences) {
                     return;
                 }
                 removeObsoleteFinishedFlags(jobInstances);
                 log.debug("Job '{}' sharding complete.", jobName);
-                if (!isOutdated(jobInstances, jobConfig)) {
+                String reasonToShardAgain = getReasonToShardAgain(jobInstances, jobConfig, fences);
+                if (null == reasonToShardAgain) {
                     return;
                 }
                 setReshardingFlagDirectly();
-                logShardingAgain(round);
+                logShardingAgain(round, reasonToShardAgain);
             }
         } finally {
             if (processingToRemove) {
@@ -283,28 +294,110 @@ public final class ShardingService {
         }
     }
     
-    private boolean writeShardingResult(final JobConfiguration jobConfig, final List<JobInstance> eligibleJobInstances) {
-        final long fencingToken = increaseFencingToken();
-        // The sharding assignment decides the sharding items again, so the instance which the rotation of a single sharding job selected is cleared. It is cleared
-        // before the necessary flag is removed with the sharding result, so that an instance which sees no resharding reads no stale rotation.
-        jobNodeStorage.removeJobNodeIfExisted(ShardingNode.NEXT_JOB_INSTANCE_IP);
+    // Returns the fences which the sharding has written, by sharding item, or null if the sharding result has not been written. The sharding flag is set again then, as the sharding
+    // flag is also removed by the sharding result which another leader server writes in the meantime, and this sharding has not written its result.
+    private Map<Integer, String> writeShardingResult(final JobConfiguration jobConfig, final List<JobInstance> eligibleJobInstances) {
         int shardingTotalCount = jobConfig.getShardingTotalCount();
-        resetShardingInfo(shardingTotalCount);
+        removeFailoverFlags(shardingTotalCount);
         JobShardingStrategy jobShardingStrategy = TypedSPILoader.getService(JobShardingStrategy.class, jobConfig.getJobShardingStrategyType());
-        boolean result = jobNodeStorage.executeInTransactionStrict(
-                getShardingResultTransactionOperations(fencingToken, jobShardingStrategy.sharding(eligibleJobInstances, jobName, shardingTotalCount)));
-        if (!result) {
+        Map<JobInstance, List<Integer>> shardingResults = jobShardingStrategy.sharding(eligibleJobInstances, jobName, shardingTotalCount);
+        Map<Integer, String> result = replaceFences(shardingTotalCount, shardingResults);
+        if (null == result) {
+            setReshardingFlagDirectly();
+            return null;
+        }
+        // The sharding assignment decides the sharding items again, so the server IP which the rotation of a single sharding job selected is removed. It is removed after the
+        // fences are replaced: a rotation which has written it before has it removed here, and one which writes it later finds its fence replaced and removes it itself. It is
+        // removed before the necessary flag is removed with the sharding result, so that an instance which sees no resharding reads no stale rotation.
+        jobNodeStorage.removeJobNodeIfExisted(ShardingNode.NEXT_JOB_INSTANCE_IP);
+        // The instance nodes and the failover nodes are removed after the fences are replaced, so that a failover, which reads the fence again once it has written its nodes,
+        // either finds the fence replaced or has its nodes removed here.
+        resetShardingInfo(shardingTotalCount);
+        if (!jobNodeStorage.executeInTransactionStrict(getShardingResultTransactionOperations(shardingResults, result))) {
             log.error("Job '{}' sharding transaction failed due to a registry center exception; clearing PROCESSING flag to avoid indefinite blocking of other instances.", jobName);
+            setReshardingFlagDirectly();
+            return null;
         }
         return result;
     }
     
-    private void logShardingAgain(final int round) {
+    // Replaces the fences of the sharding items by the ones of the assignment. A sharding item which no job instance has been assigned gets a fence without a job instance, if its fence
+    // names one, so that the executions of that job instance are fenced. A fence is only written over the one which has been read, so an assignment which a failover or the rotation
+    // or another leader server has made meanwhile is not written over, as its token can be larger than the one of this sharding. The sharding is left to the next fire then. The fences
+    // are written before the instance nodes are added, so that a sharding item which has a job instance has its fence, and in the order of the sharding items, so that two leader
+    // servers which shard at the same time compete for the first of them.
+    // Returns the fences which have been written, by sharding item, or null if one of them has been written by others since it was read.
+    private Map<Integer, String> replaceFences(final int shardingTotalCount, final Map<JobInstance, List<Integer>> shardingResults) {
+        Map<Integer, String> assignedJobInstanceIds = getAssignedJobInstanceIds(shardingResults);
+        Map<Integer, String> currentFences = new HashMap<>(shardingTotalCount, 1);
+        Map<Integer, String> newJobInstanceIds = new TreeMap<>();
+        for (int i = 0; i < shardingTotalCount; i++) {
+            String current = Strings.emptyToNull(jobNodeStorage.getJobNodeDataDirectly(ShardingNode.getFenceNode(i)));
+            currentFences.put(i, current);
+            String jobInstanceId = assignedJobInstanceIds.get(i);
+            if (null != jobInstanceId) {
+                newJobInstanceIds.put(i, jobInstanceId);
+            } else if (null != current && !ItemFence.parse(current).getJobInstanceId().isEmpty()) {
+                newJobInstanceIds.put(i, "");
+            }
+        }
+        if (newJobInstanceIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // The token is increased after the fences have been read, so that it is larger than the token of each of them.
+        long fencingToken = increaseFencingToken();
+        Map<Integer, String> result = new TreeMap<>();
+        for (Entry<Integer, String> entry : newJobInstanceIds.entrySet()) {
+            String fence = ItemFence.format(fencingToken, entry.getValue());
+            if (!jobNodeStorage.compareAndSetJobNode(ShardingNode.getFenceNode(entry.getKey()), currentFences.get(entry.getKey()), fence, false)) {
+                log.warn("Job '{}' is not sharded now, as the fence of sharding item '{}' has been written since it was read. It is sharded again at its next fire.", jobName, entry.getKey());
+                return null;
+            }
+            result.put(entry.getKey(), fence);
+        }
+        return result;
+    }
+    
+    private Map<Integer, String> getAssignedJobInstanceIds(final Map<JobInstance, List<Integer>> shardingResults) {
+        Map<Integer, String> result = new HashMap<>();
+        for (Entry<JobInstance, List<Integer>> entry : shardingResults.entrySet()) {
+            for (int each : entry.getValue()) {
+                result.put(each, entry.getKey().getJobInstanceId());
+            }
+        }
+        return result;
+    }
+    
+    // Returns why the sharding is to be done again, or null if the sharding result stays.
+    private String getReasonToShardAgain(final List<JobInstance> shardedJobInstances, final JobConfiguration shardedJobConfig, final Map<Integer, String> fences) {
+        if (isOutdated(shardedJobInstances, shardedJobConfig)) {
+            return "its job instances, its sharding total count or its label have changed";
+        }
+        return isOverwritten(fences) ? "the fences or the instance nodes of its sharding items have been written by another sharding, by a failover or by the rotation, or cannot be read" : null;
+    }
+    
+    // The sharding result is written node by node, so a leader server which has lost the election while it sharded, and has not noticed it, may have written next to it, and a
+    // failover may have claimed a sharding item. The instance node of a sharding item and its fence could name different job instances then, which no job instance would run
+    // the sharding item for. Both are read after the instance nodes have been added, so that the last one who wrote a fence or an instance node is the one who finds out.
+    private boolean isOverwritten(final Map<Integer, String> fences) {
+        for (Entry<Integer, String> entry : fences.entrySet()) {
+            if (!entry.getValue().equals(jobNodeStorage.getJobNodeDataDirectly(ShardingNode.getFenceNode(entry.getKey())))) {
+                return true;
+            }
+            String jobInstanceId = Strings.nullToEmpty(jobNodeStorage.getJobNodeDataDirectly(ShardingNode.getInstanceNode(entry.getKey())));
+            if (!ItemFence.parse(entry.getValue()).getJobInstanceId().equals(jobInstanceId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    
+    private void logShardingAgain(final int round, final String reason) {
         if (round < MAX_SHARDING_ROUNDS) {
-            log.info("Job '{}' is sharded again, as its job instances, its sharding total count or its label have changed while it was sharded.", jobName);
+            log.info("Job '{}' is sharded again, as {} while it was sharded.", jobName, reason);
         } else {
-            log.warn("Job '{}' is not sharded again at once, as it has been sharded {} times in a row and its job instances, its sharding total count or its label are still changing."
-                    + " It is sharded again at its next fire.", jobName, MAX_SHARDING_ROUNDS);
+            log.warn("Job '{}' is not sharded again at once, as it has been sharded {} times in a row and {} while it was sharded the last time."
+                    + " It is sharded again at its next fire.", jobName, MAX_SHARDING_ROUNDS, reason);
         }
     }
     
@@ -358,7 +451,11 @@ public final class ShardingService {
     // The sharding flag is kept, so that the first job instance which can run the job is assigned the sharding items, even if the job is sharded statically.
     // The sharding info is cleared every time, because another leader may have assigned the sharding items to job instances which have left since this one was the leader last.
     private void clearShardingInfoWithoutEligibleJobInstance(final JobConfiguration jobConfig) {
-        resetShardingInfo(jobConfig.getShardingTotalCount());
+        int shardingTotalCount = jobConfig.getShardingTotalCount();
+        removeFailoverFlags(shardingTotalCount);
+        // The fences which name a job instance are replaced by fences without one. The sharding flag is kept, so the next fire clears again if a fence has been written meanwhile.
+        replaceFences(shardingTotalCount, Collections.emptyMap());
+        resetShardingInfo(shardingTotalCount);
         String jobLabel = JobInstance.normalizeLabel(jobConfig.getLabel());
         if (!jobLabel.equals(noEligibleJobInstanceLabel)) {
             noEligibleJobInstanceLabel = jobLabel;
@@ -410,14 +507,20 @@ public final class ShardingService {
         }
     }
     
+    // The failover flags of the items which are assigned again are removed before their fences are replaced, so that a failover which reads a replaced fence no longer finds the
+    // flag, and also the ones of the items which a smaller sharding total count removes, as no job instance runs them.
+    private void removeFailoverFlags(final int shardingTotalCount) {
+        int itemCount = Math.max(shardingTotalCount, jobNodeStorage.getJobNodeChildrenKeys(ShardingNode.ROOT).size());
+        for (int i = 0; i < itemCount; i++) {
+            jobNodeStorage.removeJobNodeIfExisted(FailoverNode.getItemsNode(i));
+        }
+    }
+    
     private void resetShardingInfo(final int shardingTotalCount) {
         for (int i = 0; i < shardingTotalCount; i++) {
             jobNodeStorage.removeJobNodeIfExisted(ShardingNode.getInstanceNode(i));
-            // The fence is written again with the sharding result, in the same transaction as the instance node, so an empty fence is never read as an assignment.
-            jobNodeStorage.removeJobNodeIfExisted(ShardingNode.getFenceNode(i));
             // The failover state of the item belongs to the assignment which is replaced. Left behind, a failover of the item would run it on the instance which
             // the sharding has assigned it to, in addition to the execution of that instance.
-            jobNodeStorage.removeJobNodeIfExisted(FailoverNode.getItemsNode(i));
             jobNodeStorage.removeJobNodeIfExisted(FailoverNode.getExecutionFailoverNode(i));
             jobNodeStorage.removeJobNodeIfExisted(FailoverNode.getExecutingFailoverNode(i));
             jobNodeStorage.createJobNodeIfNeeded(ShardingNode.ROOT + "/" + i);
@@ -440,15 +543,17 @@ public final class ShardingService {
         }
     }
     
-    private List<TransactionOperation> getShardingResultTransactionOperations(final long fencingToken, final Map<JobInstance, List<Integer>> shardingResults) {
+    private List<TransactionOperation> getShardingResultTransactionOperations(final Map<JobInstance, List<Integer>> shardingResults, final Map<Integer, String> fences) {
         List<TransactionOperation> result = new ArrayList<>(shardingResults.size() * 2 + 1);
         for (Entry<JobInstance, List<Integer>> entry : shardingResults.entrySet()) {
             for (int shardingItem : entry.getValue()) {
                 String key = jobNodePath.getFullPath(ShardingNode.getInstanceNode(shardingItem));
                 String value = new String(entry.getKey().getJobInstanceId().getBytes(), StandardCharsets.UTF_8);
                 result.add(TransactionOperation.opAdd(key, value));
-                String fenceKey = jobNodePath.getFullPath(ShardingNode.getFenceNode(shardingItem));
-                result.add(TransactionOperation.opAdd(fenceKey, ItemFence.format(fencingToken, entry.getKey().getJobInstanceId())));
+                // A sharding item beyond the sharding total count, which a sharding strategy may return, has no fence.
+                String fence = fences.get(shardingItem);
+                String fencingToken = null == fence ? "" : String.valueOf(ItemFence.parse(fence).getFencingToken());
+                result.add(TransactionOperation.opAdd(jobNodePath.getFullPath(ShardingNode.getFenceMarkerNode(shardingItem)), fencingToken));
             }
         }
         result.add(TransactionOperation.opDelete(jobNodePath.getFullPath(ShardingNode.NECESSARY)));
@@ -509,11 +614,21 @@ public final class ShardingService {
     }
     
     /**
-     * Increase the fencing token of the job, so that the executions started from now on carry a larger one than the executions started before.
+     * Increase the fencing token of the job, which gives the token of the next assignment of sharding items.
      *
      * <p>
-     * It is increased whenever the sharding items are assigned again, by resharding, by failover or by the rotation of a job with a single sharding item and
-     * the {@code SINGLE_SHARDING_BALANCE} sharding strategy. Sharding, failover and the rotation may run on different instances at the same time, so the token
+     * It is increased whenever the sharding items are assigned again, by resharding, by failover, by the rotation of a job with a single sharding item and the
+     * {@code SINGLE_SHARDING_BALANCE} sharding strategy, or by a job instance which takes a sharding item back or over. The assignment writes the token to the
+     * fence of each sharding item it assigns, which is where the executions read their token from. A fence only gets larger tokens, as it is written only over
+     * the one which has been read, with a token which is increased after reading it: resharding reads the fences, increases the token and replaces each of
+     * them, also the one of a sharding item which it assigns to no job instance, failover reads the fence, increases the token and replaces it, the rotation
+     * increases the token and replaces the fence which its run started with, and a job instance which takes a sharding item back or over reads the fence,
+     * increases the token and replaces it. A fence is removed only with its sharding item, when the sharding total count is made smaller. So an execution
+     * which reads the fence after the assignment is written carries a larger token than one which reads it before, wherever the increase falls in between.
+     * </p>
+     *
+     * <p>
+     * Sharding, failover and the rotation may run on different instances at the same time, so the token
      * is increased by a compare-and-set, which the registry center serializes across all job instances, and which fails for the increase which another
      * instance has made first. The increase is retried from the value it has now, and is given up after a bounded number of attempts, so that a
      * compare-and-set which never succeeds fails the sharding instead of blocking it.
@@ -534,6 +649,100 @@ public final class ShardingService {
     }
     
     /**
+     * Whether a version without fences has assigned the sharding item since its fence was written, as such a version leaves the fence as it is. Its sharding removes the fence
+     * marker with the instance node, which it writes again without one, and its rotation writes the server IP of the next job instance only, while the rotation of this
+     * version records the server IP before it writes it, along with the one which it replaces until it has written it.
+     *
+     * @param item sharding item
+     * @return whether the fence does not tell which job instance has the sharding item
+     */
+    public boolean isFenceLeftBehind(final int item) {
+        String markerNode = ShardingNode.getFenceMarkerNode(item);
+        if (null == jobNodeStorage.getJobNodeDataDirectly(markerNode)) {
+            // A sharding removes the marker before the instance node, and writes both before it removes the sharding flag, so neither a marker which it has removed nor one which
+            // it writes while the flag is read is taken for a missing one. The fence decides then.
+            return jobNodeStorage.isJobNodeExisted(ShardingNode.getInstanceNode(item)) && !isNeedSharding() && null == jobNodeStorage.getJobNodeDataDirectly(markerNode);
+        }
+        String nextServerIp = jobNodeStorage.getJobNodeDataDirectly(ShardingNode.NEXT_JOB_INSTANCE_IP);
+        if (null == nextServerIp) {
+            return false;
+        }
+        String recorded = jobNodeStorage.getJobNodeDataDirectly(ShardingNode.FENCED_NEXT_JOB_INSTANCE_IP);
+        // The server IP is read again after the record, as the rotation may have written both since the server IP was read.
+        return (null == recorded || !Splitter.on(',').splitToList(recorded).contains(nextServerIp))
+                && nextServerIp.equals(jobNodeStorage.getJobNodeDataDirectly(ShardingNode.NEXT_JOB_INSTANCE_IP));
+    }
+    
+    /**
+     * Whether a version without fences has assigned the sharding item to the job instance, by sharding or by the rotation. A failover of such a version assigns the item to the
+     * job instance which claims it, which is one of that version, so the failover nodes do not tell anything here.
+     *
+     * @param item sharding item
+     * @param jobInstanceId job instance ID
+     * @param serverIp server IP of the job instance, or null if it is not known
+     * @return whether the job instance has the sharding item, although its fence does not tell
+     */
+    public boolean isAssignedWithoutFence(final int item, final String jobInstanceId, final String serverIp) {
+        return isFenceLeftBehind(item) && (jobInstanceId.equals(jobNodeStorage.getJobNodeDataDirectly(ShardingNode.getInstanceNode(item)))
+                || null != serverIp && serverIp.equals(jobNodeStorage.getJobNodeDataDirectly(ShardingNode.NEXT_JOB_INSTANCE_IP)));
+    }
+    
+    /**
+     * Take back the sharding items which the sharding has assigned to the job instance, but whose fences name other job instances, as no job instance would execute them.
+     *
+     * <p>
+     * A failover claims a sharding item of a job instance which has lost its session, and a job which is sharded statically is not sharded again when that one comes back. The
+     * server IP which the rotation of a job with a single sharding item has written is ephemeral to the job instance which wrote it, so it is gone when that one leaves, while
+     * the fence still names the job instance which the rotation selected.
+     * </p>
+     *
+     * <p>
+     * Nothing is taken back while the job is to be sharded. A sharding item is not taken back either if it is failing over or waits for its failover, if it is still running,
+     * or if a version without fences has assigned it, as the job instance can execute it anyway.
+     * </p>
+     *
+     * @param items sharding items which the sharding has assigned to the job instance
+     * @param jobInstanceId job instance ID
+     * @return fences which have been written, by sharding item
+     */
+    public Map<Integer, String> takeBackShardingItems(final Collection<Integer> items, final String jobInstanceId) {
+        Map<Integer, String> result = new HashMap<>(items.size(), 1);
+        for (int each : items) {
+            String fence = jobNodeStorage.getJobNodeDataDirectly(ShardingNode.getFenceNode(each));
+            if (Strings.isNullOrEmpty(fence) || jobInstanceId.equals(ItemFence.parse(fence).getJobInstanceId()) || !isAbandoned(each, jobInstanceId)) {
+                continue;
+            }
+            String taken = replaceFence(each, fence, jobInstanceId);
+            if (null != taken) {
+                result.put(each, taken);
+            }
+        }
+        return result;
+    }
+    
+    // Read after the fence, in this order. A sharding removes the sharding flag together with adding the instance nodes, after it has replaced the fences, so without the flag
+    // the instance node is the one of the sharding which wrote the fence, if a sharding wrote it. A failover claim removes the flag of the item after it has written its
+    // failover node, after it has replaced the fence, so without the flag its failover node is there until the failover is complete.
+    private boolean isAbandoned(final int item, final String jobInstanceId) {
+        return !isNeedSharding() && jobInstanceId.equals(jobNodeStorage.getJobNodeDataDirectly(ShardingNode.getInstanceNode(item))) && !isFenceLeftBehind(item)
+                && !jobNodeStorage.isJobNodeExisted(FailoverNode.getItemsNode(item)) && !jobNodeStorage.isJobNodeExisted(FailoverNode.getExecutionFailoverNode(item))
+                && !executionService.hasRunningItems(Collections.singletonList(item));
+    }
+    
+    /**
+     * Assign a sharding item to the job instance, by replacing the fence which has been read with one of a new fencing token, as every assignment does.
+     *
+     * @param item sharding item
+     * @param currentFence value of the fence node which has been read
+     * @param jobInstanceId job instance ID
+     * @return value of the fence node which has been written, or null if the fence has been written since it was read
+     */
+    public String replaceFence(final int item, final String currentFence, final String jobInstanceId) {
+        String result = ItemFence.format(increaseFencingToken(), jobInstanceId);
+        return jobNodeStorage.compareAndSetJobNode(ShardingNode.getFenceNode(item), currentFence, result, false) ? result : null;
+    }
+    
+    /**
      * Get the fence of a sharding item, which holds the fencing token and the job instance of its latest assignment, read in one step.
      *
      * @param item sharding item
@@ -541,21 +750,6 @@ public final class ShardingService {
      */
     public ItemFence getItemFence(final int item) {
         return ItemFence.read(jobNodeStorage, item);
-    }
-    
-    /**
-     * Get the fencing token of the job.
-     *
-     * @return fencing token, which is zero if it has never been increased
-     */
-    public long getFencingToken() {
-        return readFencingToken(jobNodeStorage);
-    }
-    
-    // Also read for the sharding contexts of the job, see ExecutionContextService.
-    static long readFencingToken(final JobNodeStorage jobNodeStorage) {
-        String result = jobNodeStorage.getJobNodeDataDirectly(ShardingNode.FENCING_TOKEN);
-        return null == result || result.isEmpty() ? 0L : Long.parseLong(result);
     }
     
     /**
