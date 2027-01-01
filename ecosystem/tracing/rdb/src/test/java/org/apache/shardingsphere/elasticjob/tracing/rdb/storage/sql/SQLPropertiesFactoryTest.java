@@ -20,6 +20,7 @@ package org.apache.shardingsphere.elasticjob.tracing.rdb.storage.sql;
 import org.apache.shardingsphere.elasticjob.tracing.rdb.storage.type.impl.DB2TracingStorageDatabaseType;
 import org.apache.shardingsphere.elasticjob.tracing.rdb.storage.type.impl.OracleTracingStorageDatabaseType;
 import org.apache.shardingsphere.elasticjob.tracing.rdb.storage.type.impl.MySQLTracingStorageDatabaseType;
+import org.apache.shardingsphere.elasticjob.tracing.rdb.storage.type.impl.SQLServerTracingStorageDatabaseType;
 import org.junit.jupiter.api.Test;
 
 import java.util.Properties;
@@ -43,6 +44,19 @@ class SQLPropertiesFactoryTest {
         Properties actual = SQLPropertiesFactory.getProperties(new MySQLTracingStorageDatabaseType());
         assertThat(actual.getProperty("JOB_STATUS_TRACE_LOG.TABLE.CREATE"), containsString("UNIQUE KEY `uq_job_status_trace_log_id` (`id`)"));
         assertThat(actual.getProperty("JOB_STATUS_TRACE_LOG.ID_UNIQUE_INDEX.CREATE"), is("ALTER TABLE JOB_STATUS_TRACE_LOG ADD CONSTRAINT JOB_STATUS_TRACE_LOG_ID_UNIQUE UNIQUE (id)"));
+    }
+    
+    @Test
+    void assertGetPropertiesForSQLServerUnicodeColumns() {
+        Properties actual = SQLPropertiesFactory.getProperties(new SQLServerTracingStorageDatabaseType());
+        String executionTable = actual.getProperty("JOB_EXECUTION_LOG.TABLE.CREATE");
+        for (String each : new String[]{"job_name NVARCHAR(100)", "task_id NVARCHAR(255)", "hostname NVARCHAR(255)", "failure_cause NVARCHAR(4000)"}) {
+            assertThat(executionTable, containsString(each));
+        }
+        String statusTraceTable = actual.getProperty("JOB_STATUS_TRACE_LOG.TABLE.CREATE");
+        for (String each : new String[]{"job_name NVARCHAR(100)", "original_task_id NVARCHAR(255)", "task_id NVARCHAR(255)", "message NVARCHAR(4000)"}) {
+            assertThat(statusTraceTable, containsString(each));
+        }
     }
     
     @Test
