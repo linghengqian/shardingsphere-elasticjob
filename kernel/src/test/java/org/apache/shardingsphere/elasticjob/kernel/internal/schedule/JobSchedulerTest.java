@@ -17,8 +17,12 @@
 
 package org.apache.shardingsphere.elasticjob.kernel.internal.schedule;
 
+import com.google.common.util.concurrent.Uninterruptibles;
 import java.util.Collection;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import org.apache.shardingsphere.elasticjob.api.JobConfiguration;
 import org.apache.shardingsphere.elasticjob.kernel.executor.facade.JobFacade;
 import org.apache.shardingsphere.elasticjob.kernel.fixture.job.FooJob;
@@ -30,13 +34,23 @@ import org.apache.shardingsphere.elasticjob.kernel.internal.dependency.Dependenc
 import org.apache.shardingsphere.elasticjob.kernel.internal.guarantee.GuaranteeService;
 import org.apache.shardingsphere.elasticjob.kernel.internal.setup.SetUpFacade;
 import org.apache.shardingsphere.elasticjob.kernel.internal.sharding.JobInstance;
+import org.apache.shardingsphere.elasticjob.kernel.internal.sharding.ShardingService;
 import org.apache.shardingsphere.elasticjob.kernel.listener.fixture.TestDistributeOnceElasticJobListener;
+import org.apache.shardingsphere.elasticjob.kernel.tracing.config.TracingConfiguration;
+import org.apache.shardingsphere.elasticjob.kernel.tracing.event.JobTracingEventBus;
+import org.apache.shardingsphere.elasticjob.kernel.tracing.fixture.config.TracingStorageConfigurationFixture;
+import org.apache.shardingsphere.elasticjob.kernel.tracing.fixture.listener.BlockingTracingListenerFixtureFactory;
 import org.apache.shardingsphere.elasticjob.reg.base.CoordinatorRegistryCenter;
 import org.apache.shardingsphere.elasticjob.reg.base.LeaderExecutionCallback;
 import org.apache.shardingsphere.elasticjob.reg.exception.RegException;
 import org.apache.shardingsphere.elasticjob.reg.listener.ConnectionStateChangedEventListener;
 import org.apache.shardingsphere.elasticjob.reg.listener.ConnectionStateChangedEventListener.State;
+import org.apache.shardingsphere.elasticjob.reg.memory.MemoryConfiguration;
+import org.apache.shardingsphere.elasticjob.reg.memory.MemoryRegistryCenter;
+import org.apache.shardingsphere.elasticjob.spi.executor.ExecutionType;
 import org.apache.shardingsphere.elasticjob.spi.listener.ElasticJobListener;
+import org.apache.shardingsphere.elasticjob.spi.tracing.event.JobStatusTraceEvent.State;
+import org.apache.shardingsphere.elasticjob.spi.tracing.event.JobStatusTraceEvent;
 import org.apache.shardingsphere.elasticjob.test.util.ReflectionUtils;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
@@ -1928,5 +1942,162 @@ class JobSchedulerTest {
         lenient().when(regCenter.get(configPath)).thenReturn(yaml);
         // The server status is written by compare-and-set, which succeeds unless a test stubs a conflict.
         lenient().when(regCenter.compareAndSet(anyString(), any(), any())).thenReturn(true);
+    }
+    
+    @Test
+    void assertAwaitTracingEventsOfReplacedScheduler() throws InterruptedException, ExecutionException, TimeoutException {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        FooJob job = createBlockingJob(started, release);
+        CoordinatorRegistryCenter registryCenter = createMemoryRegistryCenter("await_replaced");
+        JobScheduler replaced = new JobScheduler(registryCenter, job, createTracedJobConfiguration(JobConfiguration.newBuilder("await_replaced_job", 1).build()));
+        triggerOnceShardingIsNecessary(replaced, registryCenter, "await_replaced_job");
+        assertTrue(started.await(30L, TimeUnit.SECONDS));
+        JobScheduler jobScheduler = new JobScheduler(registryCenter, job, createTracedJobConfiguration(JobConfiguration.newBuilder("await_replaced_job", 1).build()));
+        jobScheduler.shutdown();
+        CompletableFuture<Void> actual = CompletableFuture.runAsync(() -> jobScheduler.awaitTracingEvents(30000L));
+        try {
+            assertThrows(TimeoutException.class, () -> actual.get(1L, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            replaced.shutdown();
+        }
+        actual.get(10L, TimeUnit.SECONDS);
+    }
+    
+    // A context which a job closes is closed by a thread which the shutdown of that job has interrupted.
+    @Test
+    void assertAwaitTracingEventsWithInterruptedThread() throws InterruptedException, ExecutionException, TimeoutException {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CoordinatorRegistryCenter registryCenter = createMemoryRegistryCenter("await_interrupted");
+        JobScheduler jobScheduler = new JobScheduler(registryCenter, createBlockingJob(started, release),
+                createTracedJobConfiguration(JobConfiguration.newBuilder("await_interrupted_job", 1).build()));
+        triggerOnceShardingIsNecessary(jobScheduler, registryCenter, "await_interrupted_job");
+        assertTrue(started.await(30L, TimeUnit.SECONDS));
+        jobScheduler.shutdown();
+        CompletableFuture<Boolean> actual = CompletableFuture.supplyAsync(() -> {
+            Thread.currentThread().interrupt();
+            jobScheduler.awaitTracingEvents(30000L);
+            return Thread.interrupted();
+        });
+        try {
+            assertThrows(TimeoutException.class, () -> actual.get(1L, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+        }
+        assertTrue(actual.get(10L, TimeUnit.SECONDS));
+    }
+    
+    // The failure of the sharding item is traced when it times out, so there is nothing to wait for.
+    @Test
+    void assertAwaitTracingEventsWithTimedOutShardingItem() throws InterruptedException, ExecutionException, TimeoutException {
+        CountDownLatch interrupted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CoordinatorRegistryCenter registryCenter = createMemoryRegistryCenter("await_timed_out");
+        JobScheduler jobScheduler = new JobScheduler(registryCenter, createStuckJob(new CountDownLatch(1), interrupted, release),
+                createTracedJobConfiguration(JobConfiguration.newBuilder("await_timed_out_job", 1).executionTimeoutMillis(500L).build()));
+        try {
+            triggerOnceShardingIsNecessary(jobScheduler, registryCenter, "await_timed_out_job");
+            assertTrue(interrupted.await(30L, TimeUnit.SECONDS));
+            jobScheduler.shutdown();
+            CompletableFuture.runAsync(() -> jobScheduler.awaitTracingEvents(30000L)).get(10L, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+        }
+    }
+    
+    // The failure of the sharding item is traced when it is cancelled, as the thread which waits for it is interrupted by the shutdown.
+    @Test
+    void assertAwaitTracingEventsWithCancelledShardingItem() throws InterruptedException, ExecutionException, TimeoutException {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CoordinatorRegistryCenter registryCenter = createMemoryRegistryCenter("await_cancelled");
+        JobScheduler jobScheduler = new JobScheduler(registryCenter, createStuckJob(started, new CountDownLatch(1), release),
+                createTracedJobConfiguration(JobConfiguration.newBuilder("await_cancelled_job", 1).executionTimeoutMillis(60000L).build()));
+        try {
+            triggerOnceShardingIsNecessary(jobScheduler, registryCenter, "await_cancelled_job");
+            assertTrue(started.await(30L, TimeUnit.SECONDS));
+            jobScheduler.shutdown();
+            CompletableFuture.runAsync(() -> jobScheduler.awaitTracingEvents(30000L)).get(10L, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+        }
+    }
+    
+    @Test
+    void assertAwaitTracingEventsWithPendingEventsOfOtherJob() throws InterruptedException, ExecutionException, TimeoutException {
+        JobScheduler jobScheduler = new JobScheduler(createMemoryRegistryCenter("await_other"), (FooJob) shardingContext -> {
+        }, createTracedJobConfiguration(JobConfiguration.newBuilder("await_idle_job", 1).build()));
+        jobScheduler.shutdown();
+        postBlockedEvent("await_busy_job");
+        try {
+            CompletableFuture.runAsync(() -> jobScheduler.awaitTracingEvents(30000L)).get(10L, TimeUnit.SECONDS);
+        } finally {
+            releaseBlockedEvent("await_busy_job");
+        }
+    }
+    
+    @Test
+    void assertAwaitTracingEventsWithPendingEventsOfJob() throws InterruptedException, ExecutionException, TimeoutException {
+        JobScheduler jobScheduler = new JobScheduler(createMemoryRegistryCenter("await_pending"), (FooJob) shardingContext -> {
+        }, JobConfiguration.newBuilder("await_pending_job", 1).build());
+        jobScheduler.shutdown();
+        postBlockedEvent("await_pending_job");
+        CompletableFuture<Void> actual = CompletableFuture.runAsync(() -> jobScheduler.awaitTracingEvents(30000L));
+        try {
+            assertThrows(TimeoutException.class, () -> actual.get(1L, TimeUnit.SECONDS));
+        } finally {
+            releaseBlockedEvent("await_pending_job");
+        }
+        actual.get(10L, TimeUnit.SECONDS);
+    }
+    
+    private FooJob createBlockingJob(final CountDownLatch started, final CountDownLatch release) {
+        return shardingContext -> {
+            started.countDown();
+            Uninterruptibles.awaitUninterruptibly(release, 30L, TimeUnit.SECONDS);
+        };
+    }
+    
+    private FooJob createStuckJob(final CountDownLatch started, final CountDownLatch interrupted, final CountDownLatch release) {
+        return shardingContext -> {
+            started.countDown();
+            while (0L != release.getCount()) {
+                try {
+                    release.await();
+                } catch (final InterruptedException ignored) {
+                    interrupted.countDown();
+                }
+            }
+        };
+    }
+    
+    private CoordinatorRegistryCenter createMemoryRegistryCenter(final String namespace) {
+        CoordinatorRegistryCenter result = new MemoryRegistryCenter(new MemoryConfiguration(namespace));
+        result.init();
+        return result;
+    }
+    
+    private JobConfiguration createTracedJobConfiguration(final JobConfiguration result) {
+        result.getExtraConfigurations().add(TracingConfiguration.fromStorageConfiguration("PRINT", new TracingStorageConfigurationFixture(null)));
+        return result;
+    }
+    
+    // A listener marks the sharding as necessary after the scheduler has started, and a job which is triggered before that gets no sharding item.
+    private void triggerOnceShardingIsNecessary(final JobScheduler jobScheduler, final CoordinatorRegistryCenter registryCenter, final String jobName) {
+        Awaitility.await().atMost(30L, TimeUnit.SECONDS).until(new ShardingService(registryCenter, jobName)::isNeedSharding);
+        jobScheduler.getJobScheduleController().triggerJob();
+    }
+    
+    private void postBlockedEvent(final String jobName) {
+        JobTracingEventBus eventBus = new JobTracingEventBus(TracingConfiguration.fromStorageConfiguration("BLOCK", new TracingStorageConfigurationFixture(null)));
+        eventBus.post(new JobStatusTraceEvent(jobName, "task_id", "slave_id", ExecutionType.READY, "[0]", State.TASK_RUNNING, ""));
+    }
+    
+    private void releaseBlockedEvent(final String jobName) {
+        BlockingTracingListenerFixtureFactory.RELEASE.get().countDown();
+        Awaitility.await().atMost(30L, TimeUnit.SECONDS).until(() -> !JobTracingEventBus.hasPendingEvents(jobName));
+        BlockingTracingListenerFixtureFactory.RELEASE.set(new CountDownLatch(1));
     }
 }
